@@ -1,0 +1,94 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(lusql
+  VERSION 0.1.0
+  DESCRIPTION "SQL engine napisan od nule u C++20"
+  LANGUAGES CXX)
+
+# ---------------------------------------------------------------------------
+# Osnovne postavke
+# ---------------------------------------------------------------------------
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+get_property(LUSQL_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT LUSQL_MULTI_CONFIG AND NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Debug CACHE STRING "Tip builda (Debug, Release, RelWithDebInfo, MinSizeRel)" FORCE)
+  set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
+endif()
+
+# ---------------------------------------------------------------------------
+# Opcije
+# ---------------------------------------------------------------------------
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+  set(LUSQL_SANITIZE_DEFAULT ON)
+else()
+  set(LUSQL_SANITIZE_DEFAULT OFF)
+endif()
+option(LUSQL_SANITIZE "AddressSanitizer + UndefinedBehaviorSanitizer za lusql ciljeve" ${LUSQL_SANITIZE_DEFAULT})
+option(LUSQL_BUILD_TESTS "Gradi lusql_tests (GoogleTest, korak 1.2)" ON)
+
+# ---------------------------------------------------------------------------
+# Zajednički flagovi kao INTERFACE ciljevi (NE globalno, da vanjski kod
+# poput GoogleTesta ne pada na -Werror).
+# ---------------------------------------------------------------------------
+
+# Upozorenja: linkati PRIVATE na svaki lusql cilj.
+add_library(lusql_warnings INTERFACE)
+add_library(lusql::warnings ALIAS lusql_warnings)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(lusql_warnings INTERFACE -Wall -Wextra -Wpedantic -Werror)
+else()
+  message(WARNING "lusql: nepodržan kompajler ${CMAKE_CXX_COMPILER_ID}, upozorenja nisu postavljena")
+endif()
+
+# Sanitizeri: lusql_core ih linka PUBLIC pa ih dobiva svaki cilj koji linka
+# jezgru (lusql, lusql_bench, lusql_tests) — i na compile i na link.
+add_library(lusql_sanitizers INTERFACE)
+add_library(lusql::sanitizers ALIAS lusql_sanitizers)
+if(LUSQL_SANITIZE)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    set(LUSQL_SANITIZER_FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_compile_options(lusql_sanitizers INTERFACE ${LUSQL_SANITIZER_FLAGS})
+    target_link_options(lusql_sanitizers INTERFACE ${LUSQL_SANITIZER_FLAGS})
+  else()
+    message(WARNING "lusql: LUSQL_SANITIZE nije podržan za ${CMAKE_CXX_COMPILER_ID}")
+  endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# lusql_core — statička biblioteka jezgre (bez vanjskih ovisnosti, §1)
+# ---------------------------------------------------------------------------
+add_library(lusql_core STATIC
+  src/common/version.cpp
+)
+add_library(lusql::core ALIAS lusql_core)
+target_include_directories(lusql_core
+  PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(lusql_core PRIVATE LUSQL_VERSION_STRING="${PROJECT_VERSION}")
+target_link_libraries(lusql_core
+  PUBLIC  lusql::sanitizers
+  PRIVATE lusql::warnings)
+
+# ---------------------------------------------------------------------------
+# lusql — CLI (REPL dolazi u fazi 10)
+# ---------------------------------------------------------------------------
+add_executable(lusql src/cli/main.cpp)
+target_link_libraries(lusql PRIVATE lusql::core lusql::warnings)
+
+# ---------------------------------------------------------------------------
+# lusql_bench — benchmark indeksa (faza 13)
+# ---------------------------------------------------------------------------
+add_executable(lusql_bench bench/bench_main.cpp)
+target_link_libraries(lusql_bench PRIVATE lusql::core lusql::warnings)
+
+# ---------------------------------------------------------------------------
+# lusql_tests — definira se u tests/CMakeLists.txt (korak 1.2)
+# ---------------------------------------------------------------------------
+enable_testing()
+if(LUSQL_BUILD_TESTS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt)
+  add_subdirectory(tests)
+endif()
