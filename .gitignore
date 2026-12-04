@@ -1,0 +1,20 @@
+# build
+build/
+cmake-build-*/
+.cache/
+compile_commands.json
+
+# baze i privremeni podaci
+*.db
+*.tbl
+*.lsdb/
+lusql_data/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# Claude Code — lokalno
+.claude/settings.local.json
+.claude/state/
