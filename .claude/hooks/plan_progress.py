@@ -2,7 +2,7 @@
 """PostToolUse (Edit|Write|MultiEdit) na PLAN.md: prati checkboxove koraka.
 
 - Novi `- [x]` korak  → kontekst "HOOK [korak gotov]": delegiraj commit-agentu staging + commit.
-- Sve stavke faze [x] → kontekst "HOOK [faza gotova]": NE radi push sam; napomeni korisniku push,
+- Sve stavke faze [x] → kontekst "HOOK [faza gotova]": završna provjera, pitaj korisnika za push,
   pa PR preko commit-agenta.
 
 Stanje prethodno označenih koraka čuva se u .claude/state/plan-progress.json.
@@ -108,8 +108,9 @@ def main():
     for n in new_phases:
         msgs.append(
             f"HOOK [faza gotova]: Faza {n} ({phases[n]['title']}) je kompletna. Nakon commita: "
-            f"NE pokreći git push sam. Napomeni korisniku da pokrene `! git push -u origin {branch}`, "
-            "a kad potvrdi push, delegiraj commit-agentu izradu PR-a (gh pr create) uz odobrenje.")
+            f"napravi završnu provjeru, zatim PITAJ korisnika smije li se napraviti `git push -u origin {branch}`. "
+            "Tek na njegovo 'da' delegiraj commit-agentu push i PR, test-agentu provjeru PR-a, pa "
+            "commit-agentu merge te `git switch main && git pull && git branch -d` (vidi /orkestrator, Kraj faze).")
 
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
                                              "additionalContext": "\n\n".join(msgs)}}))

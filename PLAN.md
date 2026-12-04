@@ -12,7 +12,8 @@ trenutne faze ne prolaze. Napredak i odluke bilježe se u `LOG.md`.
 - Svaka faza se radi na svojoj grani `faza-<N>-<kratki-opis>` (npr. `faza-6-tokenizer`).
 - Korak (`- [ ]`) se označava kao gotov (`- [x]`) **tek kad njegovi testovi prolaze** — to radi
   samo orkestrator (`/orkestrator`). Hook `.claude/hooks/plan_progress.py` tada pokreće
-  staging + commit, a kad je cijela faza označena — podsjetnik za push i PR.
+  staging + commit. Kad je cijela faza označena, orkestrator pita korisnika za push, zatim otvara PR,
+  mergea ga ako je provjera prošla, prebacuje se na `main`, radi pull i briše staru granu.
 - Implementacija: `/orkestrator <faza|korak>`; provjera ispravnosti: `/test-orkestrator <faza|korak>`.
 - Subagenti (`.claude/agents/`): `parser-subagent`, `engine-agent`, `storage-agent`, `test-agent`,
   `ui-agent`, `docs-agent`, `commit-agent`.

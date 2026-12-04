@@ -112,7 +112,7 @@ Kronološki zapis napretka, odluka i testova Faze 1–13 (vidi `PLAN.md`). Redos
 - Binarka se pokreće iz golden direktorija s relativnim imenom datoteke — izlaz ne ovisi o lokaciji repozitorija
 - Exit kod binarke se ignorira jer su greške (parsiranja, izvršavanja) dio očekivanog izlaza koji se uspoređuje
 - Redoslijed s `LC_ALL=C sort` osigurava deterministički rezultat
-- Samo POSIX/BSD-kompatibilni alati (`diff`, `sort`, `grep`) — nema vanjskih ovisnosti
+- Samo POSIX/BSD-kompatibilni alati (`diff`, `sort`, `find`, `mktemp`) — nema vanjskih ovisnosti
 - Neispravni argumenti na `run_golden.sh` → exit 2; 0 `.sql` datoteka → exit 0 ("popunjava se u fazi 10")
 
 **Testovi:**

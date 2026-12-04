@@ -69,7 +69,7 @@ lusql/
 ├── tests/
 │   ├── CMakeLists.txt       # GoogleTest konfiguracija
 │   ├── unit/                # smoke_test.cpp (verzija); ostali testovi po fazama
-│   ├── golden/              # Planirano, faza 10
+│   ├── golden/              # runner `run_golden.sh` postoji; golden testovi dolaze u fazi 10
 │   └── persistence/         # Planirano, faza 11
 ├── bench/
 │   └── bench_main.cpp       # Placeholder; benchmark indeksa planiran faza 13
@@ -90,14 +90,20 @@ Projekt koristi orkestrator i subagente:
   - `test-agent` — testovi i provjera ispravnosti
   - `ui-agent` — REPL, script mode, web UI (faza 10, 12)
   - `docs-agent` — dokumentacija (LOG, README, GRAMATIKA, JEZIK, ARHITEKTURA)
-  - `commit-agent` — grane, commitovi, PR (nikad push; push radi korisnik)
+  - `commit-agent` — grane, commitovi; na kraju faze push (uz odobrenje), PR, merge i usklađivanje maina
 
 Skillovi (`.claude/skills/`): `/orkestrator` (implementacija faza i koraka), `/test-orkestrator` (provjera ispravnosti).
 
 Grane:
 - `main` — stabilan kod
-- `faza-1-postavljanje`, `faza-2-tipovi`, itd. — radne grane po fazi; na kraju faze korisnik radi push, a commit-agent otvara PR prema `main`
-- Hook `.claude/hooks/plan_progress.py` — kad orkestrator označi korak u `PLAN.md`, hook notificira commit-agenta; kad je faza kompletna, podsjetnik za push (korisnik)
+- `faza-1-postavljanje`, `faza-2-tipovi`, itd. — radne grane po fazi
+- Hook `.claude/hooks/plan_progress.py` — kad orkestrator označi korak u `PLAN.md`, hook notificira commit-agenta; kad je faza kompletna, javlja orkestratoru da napravi završnu provjeru i pita korisnika za push. Hook sam ništa ne commita ni ne pusha.
+
+Kraj faze:
+1. Orkestrator pokrene završnu provjeru i **pita korisnika** za dopuštenje.
+2. Tek na "da" commit-agent radi `git push -u origin <grana>` (korisnik odobrava i u dijalogu) i otvara PR prema `main`.
+3. Test-agent provjerava PR. Ako je u redu, commit-agent ga mergea (merge commit), lokalno se prebacuje na `main`, radi `git pull` i briše staru granu (`git branch -d`).
+4. Push je dopušten samo za granu faze. Push na `main`, `--force` i brisanje grane na remoteu zabranjeni su u postavkama.
 
 ---
 
