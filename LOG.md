@@ -95,3 +95,31 @@ Kronološki zapis napretka, odluka i testova Faze 1–13 (vidi `PLAN.md`). Redos
 **Testovi:** nema novih testova (dokumentacija); `cmake --build build && ctest --test-dir build` i dalje prolazi 2/2
 
 ---
+
+## 2026-12-05 — Faza 1, korak 1.5: Golden target
+
+**Što je napravljeno:**
+- `tests/golden/run_golden.sh` — bash runner (`set -euo pipefail`)
+- `tests/golden/README.md` — dokumentacija formata
+- U `tests/CMakeLists.txt`: ctest test `golden`, CMake targeti `golden` i `golden-update`, `add_dependencies(lusql_tests lusql)`
+- U `.gitignore`: dodan `build-*/` (za `build-debug`, `build-release`, itd.)
+
+**Format:**
+- `tests/golden/<ime>.sql` se izvrši kao `lusql <ime>.sql`, stdout+stderr se uspoređuje (`diff -u`) s `<ime>.out`
+- `--update-golden` (target `golden-update`) zapisuje `.out` umjesto usporedbe
+
+**Ključne odluke i zašto:**
+- Binarka se pokreće iz golden direktorija s relativnim imenom datoteke — izlaz ne ovisi o lokaciji repozitorija
+- Exit kod binarke se ignorira jer su greške (parsiranja, izvršavanja) dio očekivanog izlaza koji se uspoređuje
+- Redoslijed s `LC_ALL=C sort` osigurava deterministički rezultat
+- Samo POSIX/BSD-kompatibilni alati (`diff`, `sort`, `grep`) — nema vanjskih ovisnosti
+- Neispravni argumenti na `run_golden.sh` → exit 2; 0 `.sql` datoteka → exit 0 ("popunjava se u fazi 10")
+
+**Testovi:**
+- Runner provjeren u privremenom direktoriju s lažnom binarkom (5 scenarija: 0 datoteka, podudaranje, nepodudaranje, nedostaje `.out`, `--update-golden`) — svi očekivani
+- `ctest --test-dir build --output-on-failure` — 3/3 (2 smoke test + golden)
+
+**Otvoreno:**
+- Prave golden datoteke (uključujući fixture iz §14) dolaze u fazi 10
+
+---

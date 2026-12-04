@@ -74,7 +74,7 @@ lusql/
 - [x] 2. Dodati GoogleTest preko `FetchContent` samo za test cilj; `ctest` pokreće sve testove.
 - [x] 3. Postaviti `.gitignore` (`build/`, `*.db`, `.DS_Store`), `.clang-format`.
 - [x] 4. Kreirati kostur dokumenata: `LOG.md`, `README.md`, `docs/JEZIK.md` (obrazloženje C++-a: kontrola memorije i layouta stranica, performanse, bez GC-a, determinizam), `docs/GRAMATIKA.md` (prazan predložak).
-- [ ] 5. Skripta / CMake target `golden` za pokretanje golden testova (popunjava se u fazi 10).
+- [x] 5. Skripta / CMake target `golden` za pokretanje golden testova (popunjava se u fazi 10).
 
 **Gotovo kad:** `cmake --build build && ctest --test-dir build` prolazi s jednim trivijalnim testom.
 

@@ -18,3 +18,16 @@ target_link_libraries(lusql_tests PRIVATE lusql::core lusql::warnings GTest::gte
 
 include(GoogleTest)
 gtest_discover_tests(lusql_tests)
+
+# Golden testovi (korak 1.5): .sql/.out parovi u tests/golden, popunjava se u fazi 10.
+set(LUSQL_GOLDEN_RUNNER ${CMAKE_CURRENT_SOURCE_DIR}/golden/run_golden.sh)
+set(LUSQL_GOLDEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/golden)
+add_dependencies(lusql_tests lusql)  # ctest zahtijeva izgradjenu lusql binarku
+add_test(NAME golden
+  COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR})
+add_custom_target(golden
+  COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR}
+  DEPENDS lusql USES_TERMINAL)
+add_custom_target(golden-update
+  COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR} --update-golden
+  DEPENDS lusql USES_TERMINAL)
