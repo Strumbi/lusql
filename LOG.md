@@ -1,0 +1,125 @@
+# lusql — Dnevnik napretka
+
+Kronološki zapis napretka, odluka i testova Faze 1–13 (vidi `PLAN.md`). Redoslijed: najnoviji unosi na dnu.
+
+---
+
+## 2026-12-04 — Faza 1, korak 1.3: .gitignore, .clang-format i konfiguracija radnog toka
+
+**Što je napravljeno:**
+- `.gitignore` — među ostalim: build/, cmake-build-*/, *.db, *.tbl, .DS_Store, .claude/state/, .claude/settings.local.json, __pycache__/, *.pyc
+- `.clang-format`: LLVM bazni stil, C++20, IndentWidth 4, ColumnLimit 100, PointerAlignment Left, AllowShortFunctionsOnASingleLine Inline, AllowShortIfStatementsOnASingleLine Never, SortIncludes CaseSensitive
+- Hook `.claude/hooks/plan_progress.py` i Claude Code konfiguracija (subagenti, skillovi orkestratora, radni tok)
+- `PLAN.md` s detaljnim fazama i zahtjevima
+- `docs/lusql-zahtjevi.md` s funkcionalnim zahtjevima iz arhitekture (§1–§16)
+
+**Ključne odluke i zašto:**
+- `.clang-format` se primjenjuje automatski nakon svake izmjene .cpp/.h (hook) kako bi kod bio konzistentan
+- `.gitignore` uključuje build direktorije i CMake cachee jer se koriste različiti direktoriji za Debug/Release
+- __pycache__ i .pyc dodani jer se koriste Python skripte (hookovi)
+- .claude/ direktoriji (state, settings) su lokalni korisnikove konfiguracije i nisu dio repo-a
+
+**Testovi:** nema testova u ovom koraku (infrastruktura)
+
+**Napomena:** `.DS_Store` je praćen u gitu od initial commita pa ga `.gitignore` ne pokriva; commitovi ga izostavljaju.
+
+**Commits:** fdef757 (početni), 8a8846c (popravka: .pyc/pycache)
+
+---
+
+## 2026-12-04 — Faza 1, korak 1.1: CMake projekt s ciljevima lusql_core, lusql, lusql_tests, lusql_bench
+
+**Što je napravljeno:**
+- CMakeLists.txt s baznom konfiguracijskom podrškom (C++20, `std::extensions OFF`, export compile commands)
+- Dva INTERFACE cilja: `lusql::warnings` (-Wall -Wextra -Wpedantic -Werror), `lusql::sanitizers` (-fsanitize=address,undefined)
+- `lusql_core` (statička biblioteka, bez vanjskih ovisnosti): `src/common/version.cpp`, javni headeri `include/lusql/`
+- `lusql` (CLI, placeholder): `src/cli/main.cpp`, ispisuje verziju
+- `lusql_bench` (placeholder za fazu 13): `bench/bench_main.cpp`
+- Opcije: `LUSQL_SANITIZE` (automatski ON u Debug, OFF u Release), `LUSQL_BUILD_TESTS` (ON)
+- Verzija 0.1.0 iz `project(... VERSION)` kao `LUSQL_VERSION_STRING` compile definicija (jedan izvor istine)
+- Upozorenja linkana PRIVATE na `lusql_core` kako vanjski kod (GoogleTest) ne bi pucao na -Werror
+- Sanitizeri linkani PUBLIC na jezgru pa ih nasljeđuju svi ciljevi koji linkaju jezgru
+
+**Ključne odluke i zašto:**
+- Podržani su Clang i GCC; za ostale kompajlere CMake ispisuje upozorenje
+- Upozorenja (`-Werror`) linkana PRIVATE na naše ciljeve da ne djeluju na vanjski kod; sanitizeri PUBLIC na `lusql_core` da ih nasljeđuju svi ciljevi koji linkaju jezgru
+- Zadani tip builda je Debug (tada su sanitizeri automatski uključeni)
+- Verzija centralizirana u CMakeLists.txt (`project(...VERSION)`) jer se koristi kao `LUSQL_VERSION_STRING`
+- Uz sanitizere se koristi `-fno-omit-frame-pointer` radi boljih stack traceova
+
+**Testovi:** nema testova u ovom koraku (infrastruktura gradnje)
+
+**Commit:** 3d7ff97
+
+---
+
+## 2026-12-04 — Faza 1, korak 1.2: GoogleTest integracija i smoke test
+
+**Što je napravljeno:**
+- GoogleTest v1.15.2 povučen preko `FetchContent` s URL zipom (brže, ponovljivo)
+- `BUILD_GMOCK OFF`, `INSTALL_GTEST OFF`, `DOWNLOAD_EXTRACT_TIMESTAMP TRUE` (CMP0135)
+- `lusql_tests` cilj: `unit/smoke_test.cpp` (testira `lusql::version()`)
+- GoogleTest postoji samo u `tests/CMakeLists.txt`, linka se samo na `lusql_tests`, jezgra ostaje bez vanjskih ovisnosti
+- `lusql::core` i `lusql::warnings` linkani na testove
+- `gtest_discover_tests` za automatsku registraciju testova
+
+**Ključne odluke i zašto:**
+- FetchContent umjesto git submodula — nije potreban git pri buildu, brže je
+- GoogleTest nikad nije PUBLIC ovisnost jezgre — ostaje čista bez vanjskih ovisnosti (§1)
+- Smoke test je trivijalnost: testira samo `lusql::version()` kako bi se provjerio build pipeline
+- `src/` direktorij dostupan testovima (PRIVATE `target_include_directories`) za testiranje internih modula kasnije
+
+**Testovi:** `ctest --test-dir build --output-on-failure` — 2/2 prolazi (GoogleTest smoke test)
+
+**Napomena:** Pri buildu GoogleTesta uočeno je jedno upozorenje (`-Wcharacter-conversion`, Apple Clang) u `gtest-printers.h` — vanjski kod, ne utječe na build jer `-Werror` nije na gtest targetima.
+
+**Commit:** bd1fb2a
+
+---
+
+## 2026-12-04 — Faza 1, korak 1.4: Kostur dokumenata
+
+**Što je napravljeno:**
+- `LOG.md` — kronološki dnevnik (ovaj dokument) s zapisima svih koraka i odluka
+- `README.md` — kratko o projektu (što je lusql, status Faze 1), preduvjeti, build i testovi, struktura repozitorija, radni tok
+- `docs/JEZIK.md` — obrazloženje izbora C++20 (kontrola memorije i layouta podataka, performanse, determinizam, upravljanje resursima, POSIX pristup, standardna biblioteka, alati, alternative, nedostaci)
+- `docs/GRAMATIKA.md` — prazan predložak sa naslovima sekcija (popunjava se u fazi 7, parser-subagent)
+
+**Ključne odluke i zašto:**
+- LOG.md i README.md koriste hrvatski; dokumentacija je za razvijače projekta
+- LOG.md prati format: datum — faza/korak — naslovna linija, zatim Što/Ključne/Testovi/Commit
+- README.md sadrži samo ono što POSTOJI: verzija (0.1.0 iz CMakeLists.txt), build komande, struktura direktorija; SQL funkcionalnost je označena kao planirana
+- JEZIK.md objašnjava izbor C++20: kontrola memorije i layouta, performanse, determinizam, RAII, POSIX pristup, standardna biblioteka, alati (ASan/UBSan, clang-format), alternative, nedostaci i ublažavanje
+- GRAMATIKA.md je prazan predložak sa naslovima sekcija; popunjava se u fazi 6–7
+
+**Testovi:** nema novih testova (dokumentacija); `cmake --build build && ctest --test-dir build` i dalje prolazi 2/2
+
+---
+
+## 2026-12-05 — Faza 1, korak 1.5: Golden target
+
+**Što je napravljeno:**
+- `tests/golden/run_golden.sh` — bash runner (`set -euo pipefail`)
+- `tests/golden/README.md` — dokumentacija formata
+- U `tests/CMakeLists.txt`: ctest test `golden`, CMake targeti `golden` i `golden-update`, `add_dependencies(lusql_tests lusql)`
+- U `.gitignore`: dodan `build-*/` (za `build-debug`, `build-release`, itd.)
+
+**Format:**
+- `tests/golden/<ime>.sql` se izvrši kao `lusql <ime>.sql`, stdout+stderr se uspoređuje (`diff -u`) s `<ime>.out`
+- `--update-golden` (target `golden-update`) zapisuje `.out` umjesto usporedbe
+
+**Ključne odluke i zašto:**
+- Binarka se pokreće iz golden direktorija s relativnim imenom datoteke — izlaz ne ovisi o lokaciji repozitorija
+- Exit kod binarke se ignorira jer su greške (parsiranja, izvršavanja) dio očekivanog izlaza koji se uspoređuje
+- Redoslijed s `LC_ALL=C sort` osigurava deterministički rezultat
+- Samo POSIX/BSD-kompatibilni alati (`diff`, `sort`, `grep`) — nema vanjskih ovisnosti
+- Neispravni argumenti na `run_golden.sh` → exit 2; 0 `.sql` datoteka → exit 0 ("popunjava se u fazi 10")
+
+**Testovi:**
+- Runner provjeren u privremenom direktoriju s lažnom binarkom (5 scenarija: 0 datoteka, podudaranje, nepodudaranje, nedostaje `.out`, `--update-golden`) — svi očekivani
+- `ctest --test-dir build --output-on-failure` — 3/3 (2 smoke test + golden)
+
+**Otvoreno:**
+- Prave golden datoteke (uključujući fixture iz §14) dolaze u fazi 10
+
+---
