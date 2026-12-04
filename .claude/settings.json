@@ -58,12 +58,18 @@
       "Bash(git merge:*)",
       "Bash(git reset:*)",
       "Bash(git stash:*)",
-      "Bash(gh pr create:*)"
+      "Bash(gh pr create:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(git push -u origin:*)",
+      "Bash(git pull:*)"
     ],
     "deny": [
-      "Bash(git push:*)",
-      "Bash(git push)",
-      "Bash(gh pr merge:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(git push --force-with-lease:*)",
+      "Bash(git push origin main:*)",
+      "Bash(git push -u origin main:*)",
+      "Bash(git push origin --delete:*)",
       "Read(./.env)",
       "Read(./.env.*)"
     ]

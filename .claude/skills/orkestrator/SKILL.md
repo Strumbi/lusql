@@ -67,8 +67,12 @@ staging i commit (proslijedi mu fazu, korak, naslov i popis promjena). Korisnik 
 ## 2. Kraj faze
 Kad hook javi `HOOK [faza gotova]`:
 1. Pokreni `/test-orkestrator faza <N>` (ili ekvivalentno: test-agent pokreće cijeli suite) za završnu provjeru.
-2. **Ne radi push.** Napiši korisniku: `Faza N je gotova — pokreni: ! git push -u origin <grana>`.
-3. Kad korisnik potvrdi push, delegiraj commit-agentu izradu PR-a.
+2. **Pitaj korisnika** smiješ li napraviti push grane (AskUserQuestion: "Faza N je gotova. Smijem li napraviti `git push -u origin <grana>` i otvoriti PR?"). Bez izričitog "da" ne nastavljaš.
+3. Na "da": delegiraj commit-agentu push i izradu PR-a (zadatak 3). Korisnik odobrava naredbe i u dijalogu.
+4. Delegiraj test-agentu provjeru PR-a: `gh pr view`/`gh pr diff` odgovara grani, nema konflikata, provjere (ako postoje) su zelene, a cijeli suite prolazi na grani.
+5. Ako je PR u redu: delegiraj commit-agentu merge (`gh pr merge --merge`) i lokalno usklađivanje (`git switch main`, `git pull`, `git branch -d <grana>`), tj. zadatak 4. Ako nije: prijavi korisniku i ne mergeaj.
+6. Nakon toga test-agent provjerava da je lokalni `main` jednak `origin/main`, da stara grana ne postoji lokalno i da build i testovi prolaze na `main`.
+7. Javi korisniku: PR #, merge commit i da je faza zatvorena.
 
 ## Pravila
 - Nikad ne preskači testove i ne označavaj korak bez zelenih testova.
