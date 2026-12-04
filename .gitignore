@@ -18,3 +18,7 @@ lusql_data/
 # Claude Code — lokalno
 .claude/settings.local.json
 .claude/state/
+
+# Python
+__pycache__/
+*.pyc

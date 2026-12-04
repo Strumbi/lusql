@@ -19,6 +19,20 @@ Argument: `$ARGUMENTS` (faza, korak `N.M` ili `sljedeći` = prvi neoznačeni kor
    delegiraj **commit-agentu** kreiranje grane `faza-<N>-<kratki-opis>`. Korisnik odobrava.
 4. Ukratko javi korisniku što ćeš raditi (faza, koraci, agenti).
 
+## Pravilo provjere (vrijedi za SVAKI delegirani zadatak)
+Kad bilo koji subagent osim test-agenta završi zadatak (implementacija, popravak, dokumentacija, commit,
+grana), **prije nastavka** delegiraj **test-agentu** provjeru tog rezultata i čekaj njegov feedback:
+
+| Tko je završio | Što test-agent provjerava |
+|---|---|
+| engine / parser / storage / ui agent | build bez upozorenja, pokreće cijeli suite i pregledava izmijenjene datoteke naspram plana i § zahtjeva |
+| docs-agent | dokumenti odgovaraju stvarnom kodu i naredbama: build i test naredbe iz README-a stvarno rade, nema izmišljenih API-ja |
+| commit-agent | `git show --stat HEAD` i poruka: samo datoteke iz opsega koraka, nema artefakata (`build/`, `__pycache__`, `*.pyc`, `.DS_Store`), format poruke i Co-Authored-By redak su doslovni; za granu provjerava njeno ime |
+
+Test-agent vraća **OK** ili **NIJE OK** s konkretnim nalazima. Ako je NIJE OK, nalaz šalješ agentu koji je
+napravio posao (za commit predloži korisniku popravak, bez `--amend` bez njegova naloga) i ponavljaš provjeru.
+Korisniku uvijek prenesi kratki feedback test-agenta.
+
 ## 1. Petlja po koraku
 Za svaki neoznačeni korak, redom:
 
