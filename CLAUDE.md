@@ -1,0 +1,69 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+**lusql** je SQL engine napisan od nule u C++20 (projekt kolegija). Dokumentacija i komunikacija su na hrvatskom.
+Izvori istine: `docs/lusql-zahtjevi.md` (zahtjevi, §1–§16), `PLAN.md` (faze, koraci i tehničke odluke u odjeljku 0)
+i `LOG.md` (donesene odluke po koraku). Prije rada na koraku pročitaj njegov odjeljak u PLAN.md i relevantne §.
+
+## Naredbe
+
+```bash
+cmake -S . -B build                    # Debug + ASan/UBSan (zadano)
+cmake --build build
+ctest --test-dir build --output-on-failure
+ctest --test-dir build -R <regex>      # jedan test (imena su Suite.Test, npr. Smoke.VersionMatchesProject)
+./build/tests/lusql_tests --gtest_filter='Suite.*'
+cmake --build build --target golden          # golden testovi (ctest ih također pokreće kao test "golden")
+cmake --build build --target golden-update   # regenerira tests/golden/*.out — samo namjerno, pa pregledaj diff
+cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release   # ostali build direktoriji idu pod build/ (gitignore)
+```
+
+Opcije: `LUSQL_SANITIZE` (zadano ON samo u Debugu; vrijednost ostaje u CMake cacheu, pa za drugi build type koristi novi
+build direktorij) i `LUSQL_BUILD_TESTS` (zadano ON).
+
+## Build pravila
+
+- Nema globalnih flagova. Svaki naš cilj linka `lusql::warnings` (PRIVATE) koji donosi `-Wall -Wextra -Wpedantic -Werror`.
+  Sanitizere nosi `lusql::sanitizers`, PUBLIC na `lusql_core`. Ne koristi `add_compile_options` ni `CMAKE_CXX_FLAGS`.
+- `lusql_core` (statička biblioteka) mora ostati **bez vanjskih ovisnosti** (§1). GoogleTest postoji samo u `tests/CMakeLists.txt`.
+- Izvori se ne skupljaju globom. Novi `.cpp` dodaj u popis `lusql_core` u root `CMakeLists.txt`, a novi test u popis
+  `lusql_tests` u `tests/CMakeLists.txt`.
+- `include/lusql/` je javni API (PUBLIC), a `src/` interni headeri (`#include "common/..."`). Testovi imaju `src/` u include pathu.
+- Golden test: `tests/golden/<ime>.sql` se izvrši kao `lusql <ime>.sql` iz tog direktorija, a stdout+stderr se uspoređuje s `<ime>.out`.
+  Izlaz mora biti deterministički.
+
+## Arhitektura (ciljno stanje — gradi se po fazama, vidi PLAN.md)
+
+Pipeline je jednosmjeran: **Tokenizer → Parser (AST) → Analyzer/Binder → Planner → Executor**. Ovisi o `Catalog`
+(sheme i definicije indeksa, bez podataka) i o apstraktnom `StorageEngine` (`InMemoryStorage`, kasnije `PersistentStorage`),
+a nikad obrnuto. Jedina ulazna točka je `Engine::execute(sql)`; REPL, script mode, testovi i web UI ne sadrže logiku enginea.
+
+Invarijante koje se lako prekrše:
+- Sve usporedbe vrijednosti idu kroz **jednu** funkciju `compare()`, koja vraća TRUE/FALSE/UNKNOWN (trostruka logika).
+  `NULL = NULL` je UNKNOWN. `WHERE` i `JOIN ON` propuštaju samo TRUE. Nema implicitne konverzije string ↔ broj.
+- Parser provjerava samo sintaksu. Imena, tipove i dvosmislene stupce provjerava analyzer, i to **prije** nego executor dotakne ijedan red.
+  Analyzer imena pretvara u pozicije, a executor radi po pozicijama.
+- Executor je Volcano (`open/next/close`). Operatori moraju biti ponovno otvorivi, jer nested-loop iznova skenira desnu stranu.
+- DML je validate-then-apply: prvo se prikupe svi parovi (RID, novi red), tek onda se primijene. Neuspjela naredba mijenja nula redaka.
+- RID je stabilan. Brisanje postavlja tombstone, a retci se nikad ne pomiču. Red kraći od sheme (nakon `ADD COLUMN`) daje NULL.
+- Storage je jedino mjesto koje mijenja retke i ažurira **sve** indekse tablice. NULL se ne upisuje u indeks.
+  Upit preko indeksa i preko punog scana mora vratiti iste retke.
+- Trajnost (faza 11): commit točka je kraj naredbe (rollback journal → flush → `fsync` → brisanje journala). Catalog se mijenja
+  atomarno (`tmp` → `fsync` → `rename`). Indeksi se ne spremaju, nego se grade pri pokretanju. Trajnost ne smije ovisiti o destruktorima.
+
+## Radni tok (obavezno)
+
+- Implementacija se radi preko `/orkestrator <faza|N.M|sljedeći>`, a provjera preko `/test-orkestrator`. Orkestrator ne piše kod;
+  posao delegira subagentima iz `.claude/agents/`, koji imaju podijeljena područja datoteka (vidi njihove opise). Nakon svakog
+  subagenta test-agent provjerava rezultat.
+- Svaka faza ima svoju granu `faza-<N>-<opis>`. Korak u PLAN.md (`- [ ]` → `- [x]`) označava samo orkestrator, i to tek kad su testovi zeleni.
+  Hook `.claude/hooks/plan_progress.py` tada traži commit (commit-agent, poruku odobrava korisnik). Kad je faza kompletna,
+  orkestrator pita korisnika za push, a zatim slijede PR, merge, `git switch main`, `git pull` i `git branch -d`.
+- Commit poruke su Conventional Commits na hrvatskom (`feat(parser): …`) i završavaju doslovnim retkom
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Stageaj s `git add . ':!.DS_Store'`, jer je `.DS_Store` praćen od
+  initial commita.
+- Push na `main`, `--force` i brisanje remote grane zabranjeni su u `.claude/settings.json`.
+- Hookovi: nakon Edit/Write `.cpp` ili `.h` datoteke automatski se pokreće `clang-format -i` (stil je u `.clang-format`).
+  Testne naredbe (`ctest`, `lusql_tests`, golden) automatski se prosljeđuju kroz `| tail -n 100`. Za više detalja suzi test s `-R` ili `--gtest_filter`.
+- Nove odluke upisuju se u `LOG.md` (docs-agent). U dokumentaciju ne upisuj ništa što nije provjerljivo u kodu ili u PLAN.md.
