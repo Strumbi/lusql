@@ -14,6 +14,7 @@ add_executable(lusql_tests
   unit/catalog_test.cpp
   unit/compare_test.cpp
   unit/error_test.cpp
+  unit/ident_test.cpp
   unit/rid_test.cpp
   unit/schema_test.cpp
   unit/smoke_test.cpp

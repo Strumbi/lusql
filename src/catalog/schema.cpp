@@ -1,6 +1,7 @@
 #include "catalog/schema.h"
 
 #include "catalog/name_key.h"
+#include "common/ident.h"
 
 namespace lusql {
 
@@ -15,15 +16,11 @@ std::string_view indexKindName(IndexKind k) noexcept {
 }
 
 std::optional<std::size_t> TableSchema::columnIndex(std::string_view colName) const noexcept {
-    try {
-        const std::string key = nameKey(colName);
-        for (std::size_t i = 0; i < columns.size(); ++i) {
-            if (nameKey(columns[i].name) == key) {
-                return i;
-            }
+    // identEquals == (nameKey(a) == nameKey(b)), ali bez alokacije (pa nema try/catch).
+    for (std::size_t i = 0; i < columns.size(); ++i) {
+        if (identEquals(columns[i].name, colName)) {
+            return i;
         }
-    } catch (...) {
-        // alokacija ključa nije uspjela; tretiraj kao "nema"
     }
     return std::nullopt;
 }

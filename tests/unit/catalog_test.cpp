@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -190,6 +191,91 @@ TEST(Catalog, FailedCreateIndexOrAddColumnLeavesCatalogUnchanged) {
     EXPECT_EQ(c, before);
     EXPECT_THROW(c.dropTable("nope"), LusqlError);
     EXPECT_EQ(c, before);
+}
+
+TEST(Catalog, GetTableCaseInsensitive) {
+    Catalog c;
+    c.createTable("Users", cols());
+    EXPECT_TRUE(c.hasTable("USERS"));
+    ASSERT_NE(c.findTable("users"), nullptr);
+    EXPECT_EQ(c.findTable("users"), &c.getTable("uSeRs"));
+    EXPECT_EQ(&c.getTable("USERS"), &c.getTable("Users"));
+}
+
+TEST(Catalog, PreservesOriginalSpelling) {
+    Catalog c;
+    c.createTable("Users", {{"Id", Type::Integer}, {"Name", Type::Text}});
+    EXPECT_EQ(c.getTable("users").name, "Users");
+    EXPECT_EQ(c.listTables(), std::vector<std::string>{"Users"});
+    EXPECT_EQ(c.getTable("USERS").columns[0].name, "Id");
+    EXPECT_EQ(c.getTable("users").columns[1].name, "Name");
+}
+
+TEST(Catalog, ColumnIndexCaseInsensitive) {
+    Catalog c;
+    c.createTable("Users", {{"Id", Type::Integer}, {"Name", Type::Text}});
+    EXPECT_EQ(c.columnIndex("USERS", "ID"), std::optional<std::size_t>(0));
+    EXPECT_EQ(c.columnIndex("users", "nAmE"), std::optional<std::size_t>(1));
+    EXPECT_EQ(c.getTable("users").columnIndex("iD"), std::optional<std::size_t>(0));
+    EXPECT_EQ(c.columnIndex("users", "missing"), std::nullopt);
+}
+
+TEST(Catalog, ListTablesSortedCaseInsensitive) {
+    Catalog c;
+    c.createTable("b", cols());
+    c.createTable("A", cols());
+    c.createTable("c", cols());
+    EXPECT_EQ(c.listTables(), (std::vector<std::string>{"A", "b", "c"}));
+}
+
+TEST(Catalog, CreateIndexStoresCanonicalNames) {
+    Catalog c;
+    c.createTable("users", cols());
+    IndexDef d = c.createIndex("ix", "USERS", "ID", IndexKind::Hash);
+    EXPECT_EQ(d.table, "users");
+    EXPECT_EQ(d.column, "id");
+    EXPECT_EQ(d.name, "ix");
+    ASSERT_EQ(c.getTable("users").indexes.size(), 1u);
+    EXPECT_EQ(c.getTable("users").indexes[0], d);
+}
+
+TEST(Catalog, MutatorsCaseInsensitive) {
+    Catalog c;
+    c.createTable("users", cols());
+    EXPECT_EQ(c.addColumn("USERS", {"age", Type::Integer}), 2u);
+    c.createIndex("ix", "users", "id", IndexKind::Hash);
+    EXPECT_EQ(c.dropIndexesOf("USERS").size(), 1u);
+    EXPECT_TRUE(c.getTable("users").indexes.empty());
+    TableSchema removed = c.dropTable("USERS");
+    EXPECT_EQ(removed.name, "users");
+    EXPECT_FALSE(c.hasTable("users"));
+}
+
+TEST(Catalog, ErrorMessageUsesSpellingAsWritten) {
+    Catalog c;
+    c.createTable("users", cols());
+    try {
+        c.getTable("NOPE");
+        FAIL() << "expected throw";
+    } catch (const LusqlError& e) {
+        EXPECT_EQ(std::string(e.what()), "no such table: NOPE");
+    }
+    try {
+        c.createIndex("ix", "USERS", "MISSING", IndexKind::Hash);
+        FAIL() << "expected throw";
+    } catch (const LusqlError& e) {
+        EXPECT_EQ(e.kind(), ErrorKind::UnknownColumn);
+        EXPECT_EQ(std::string(e.what()), "no such column: MISSING");
+    }
+}
+
+TEST(Catalog, NonAsciiNamesDistinct) {
+    Catalog c;
+    c.createTable("\xC4\x8C", cols()); // "Č"
+    c.createTable("\xC4\x8D", cols()); // "č"
+    EXPECT_EQ(c.listTables().size(), 2u);
+    EXPECT_TRUE(c.hasTable("\xC4\x8C"));
+    EXPECT_TRUE(c.hasTable("\xC4\x8D"));
 }
 
 } // namespace

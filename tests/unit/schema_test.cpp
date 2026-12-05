@@ -42,6 +42,14 @@ TEST(Schema, ColumnIndexFindsPosition) {
     EXPECT_EQ(s.columnIndex("age"), std::optional<std::size_t>(2));
 }
 
+TEST(Schema, ColumnIndexCaseInsensitive) {
+    const TableSchema s = makeSchema();
+    EXPECT_EQ(s.columnIndex("ID"), std::optional<std::size_t>(0));
+    EXPECT_EQ(s.columnIndex("NaMe"), std::optional<std::size_t>(1));
+    EXPECT_EQ(s.columnIndex("AGE"), std::optional<std::size_t>(2));
+    EXPECT_EQ(s.columnIndex("agee"), std::nullopt);
+}
+
 TEST(Schema, ColumnIndexMissingIsNullopt) {
     const TableSchema s = makeSchema();
     EXPECT_EQ(s.columnIndex("nope"), std::nullopt);

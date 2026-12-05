@@ -408,3 +408,34 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - Planirano za korak 3.6 (PLAN.md 3.6): serijalizacija u binarni/tekstualni format.
 
 ---
+
+## 2026-12-05 — Faza 3, korak 3: Case-insensitive imena
+
+**Što je napravljeno:**
+- Nove datoteke `src/common/ident.h` i `src/common/ident.cpp` (`ident.cpp` dodan u `lusql_core`):
+  - `constexpr asciiLower` (inline u headeru).
+  - `identKey(s)` vraća ime preslikano na mala slova.
+  - `identEquals(a, b)` je `noexcept`, ne alocira i ekvivalentan je `identKey(a) == identKey(b)`.
+- `src/common/type.cpp`: `parseType` koristi `identEquals` umjesto privatnog `equalsIgnoreCase`. Ponašanje je nepromijenjeno.
+- `src/catalog/name_key.h`: `nameKey()` sada vraća `identKey()`. `catalog.cpp` nije trebalo mijenjati, jer su sve pretrage već išle preko `nameKey`.
+- `src/catalog/schema.cpp`: `TableSchema::columnIndex` koristi `identEquals` (bez alokacije, uklonjen try/catch).
+- Izvorni oblik imena čuva se u shemi. `createIndex` upisuje kanonska imena tablice i stupca iz sheme. Poruke grešaka navode ime kako ga je pozivatelj napisao.
+
+**Ključne odluke i zašto:**
+- Pravilo je samo ASCII fold A–Z → a–z. Bajtovi ≥ 0x80 uspoređuju se doslovno (`Č` ≠ `č`).
+- Bez `std::tolower` i locale-a, pa nema UB-a za negativne `char`.
+- Pravilo je u `common/`, jer će ga trebati catalog, parser (ključne riječi, faza 6) i analyzer, a parser ne smije ovisiti o catalogu.
+- Jedno pravilo vrijedi i za imena tipova i za identifikatore.
+- Odluka je zapisana u `docs/GRAMATIKA.md` (podsekcija "Identifikatori").
+
+**Testovi:**
+- `tests/unit/ident_test.cpp`, suite `Ident`, 8 testova: `LowerAsciiOnly`, `EqualsIgnoresCase`, `NonAsciiComparedExactly`, `DifferentLengthNotEqual`, `NegativeCharUnchanged`, `KeyPreservesLengthAndNonLetters`, `EqualsMatchesKey`, `Constexpr`.
+- `tests/unit/catalog_test.cpp`, 8 novih testova: `GetTableCaseInsensitive`, `PreservesOriginalSpelling`, `ColumnIndexCaseInsensitive`, `ListTablesSortedCaseInsensitive`, `CreateIndexStoresCanonicalNames`, `MutatorsCaseInsensitive`, `ErrorMessageUsesSpellingAsWritten`, `NonAsciiNamesDistinct`.
+- `tests/unit/schema_test.cpp`: `Schema.ColumnIndexCaseInsensitive`.
+- ctest 99/99.
+
+**Otvoreno:**
+- Planirano za korak 3.4 (PLAN.md 3.4): validacije duplikata (tablica već postoji, dupli stupac, ime indeksa već postoji).
+- `src/catalog/schema.cpp` još uključuje `catalog/name_key.h`, iako `nameKey` koristi samo u komentaru. Čišćenje je planirano u koraku 3.5.
+
+---
