@@ -35,7 +35,7 @@ constexpr std::array<std::pair<std::string_view, Type>, 6> kTypeNames{{
     {"DOUBLE", Type::Double},
 }};
 
-}  // namespace
+} // namespace
 
 std::optional<Type> parseType(std::string_view name) noexcept {
     for (const auto& [spelling, type] : kTypeNames) {
@@ -48,16 +48,16 @@ std::optional<Type> parseType(std::string_view name) noexcept {
 
 std::string_view typeName(Type t) noexcept {
     switch (t) {
-        case Type::Integer:
-            return "INTEGER";
-        case Type::Text:
-            return "TEXT";
-        case Type::Boolean:
-            return "BOOLEAN";
-        case Type::Double:
-            return "DOUBLE";
+    case Type::Integer:
+        return "INTEGER";
+    case Type::Text:
+        return "TEXT";
+    case Type::Boolean:
+        return "BOOLEAN";
+    case Type::Double:
+        return "DOUBLE";
     }
-    return "UNKNOWN";  // nedostižno za valjane enum vrijednosti
+    return "UNKNOWN"; // nedostižno za valjane enum vrijednosti
 }
 
-}  // namespace lusql
+} // namespace lusql

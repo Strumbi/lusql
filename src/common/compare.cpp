@@ -29,12 +29,14 @@ Tri applyOp(std::partial_ordering ord, CmpOp op) noexcept {
     case CmpOp::Ge:
         return toTri(ord >= 0);
     }
-    return Tri::Unknown;  // nedostižno za valjane enum vrijednosti
+    return Tri::Unknown; // nedostižno za valjane enum vrijednosti
 }
 
-}  // namespace
+} // namespace
 
-bool comparable(Type l, Type r) noexcept { return l == r; }
+bool comparable(Type l, Type r) noexcept {
+    return l == r;
+}
 
 Tri compare(const Value& l, CmpOp op, const Value& r) {
     if (isNull(l) || isNull(r)) {
@@ -85,7 +87,7 @@ std::string_view cmpOpSymbol(CmpOp op) noexcept {
     case CmpOp::Ge:
         return ">=";
     }
-    return "?";  // nedostižno za valjane enum vrijednosti
+    return "?"; // nedostižno za valjane enum vrijednosti
 }
 
 CmpOp flip(CmpOp op) noexcept {
@@ -102,7 +104,7 @@ CmpOp flip(CmpOp op) noexcept {
     case CmpOp::Ne:
         return op;
     }
-    return op;  // nedostižno za valjane enum vrijednosti
+    return op; // nedostižno za valjane enum vrijednosti
 }
 
-}  // namespace lusql
+} // namespace lusql

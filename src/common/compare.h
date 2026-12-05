@@ -30,4 +30,4 @@ std::string_view cmpOpSymbol(CmpOp op) noexcept;
 // Operator za zamijenjene strane: a op b == b flip(op) a. Lt<->Gt, Le<->Ge, Eq i Ne ostaju.
 CmpOp flip(CmpOp op) noexcept;
 
-}  // namespace lusql
+} // namespace lusql

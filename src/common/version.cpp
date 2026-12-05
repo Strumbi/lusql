@@ -10,4 +10,4 @@ std::string_view version() noexcept {
     return LUSQL_VERSION_STRING;
 }
 
-}  // namespace lusql
+} // namespace lusql

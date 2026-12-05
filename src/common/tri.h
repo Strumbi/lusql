@@ -35,24 +35,28 @@ constexpr Tri triOr(Tri a, Tri b) noexcept {
 // NOT: True <-> False, Unknown ostaje Unknown.
 constexpr Tri triNot(Tri a) noexcept {
     switch (a) {
-        case Tri::False:
-            return Tri::True;
-        case Tri::True:
-            return Tri::False;
-        case Tri::Unknown:
-            return Tri::Unknown;
+    case Tri::False:
+        return Tri::True;
+    case Tri::True:
+        return Tri::False;
+    case Tri::Unknown:
+        return Tri::Unknown;
     }
-    return Tri::Unknown;  // nedostižno za valjane enum vrijednosti
+    return Tri::Unknown; // nedostižno za valjane enum vrijednosti
 }
 
-constexpr Tri toTri(bool b) noexcept { return b ? Tri::True : Tri::False; }
+constexpr Tri toTri(bool b) noexcept {
+    return b ? Tri::True : Tri::False;
+}
 
 // Filter i JOIN ON propuštaju red samo ako je predikat True (Unknown se odbacuje).
-constexpr bool isTrue(Tri t) noexcept { return t == Tri::True; }
+constexpr bool isTrue(Tri t) noexcept {
+    return t == Tri::True;
+}
 
 // "TRUE", "FALSE" ili "UNKNOWN".
 std::string_view triName(Tri t) noexcept;
 
 std::ostream& operator<<(std::ostream& os, Tri t);
 
-}  // namespace lusql
+} // namespace lusql

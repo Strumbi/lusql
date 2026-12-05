@@ -44,4 +44,4 @@ Value makeText(std::string v);
 Value makeBool(bool v);
 Value makeDouble(double v);
 
-}  // namespace lusql
+} // namespace lusql
