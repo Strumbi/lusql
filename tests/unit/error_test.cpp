@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <exception>
 #include <set>
 #include <string>
@@ -125,12 +126,12 @@ TEST(Error, CatchAsConcreteSubclasses) {
 
 TEST(Error, KindNamesDistinctAndNonEmpty) {
     std::set<std::string> names;
-    for (int i = 0; i < 12; ++i) {
+    for (int i = 0; i <= static_cast<int>(ErrorKind::Internal); ++i) {
         auto n = errorKindName(static_cast<ErrorKind>(i));
         EXPECT_FALSE(n.empty());
         names.insert(std::string(n));
     }
-    EXPECT_EQ(names.size(), 12u);
+    EXPECT_EQ(names.size(), static_cast<std::size_t>(ErrorKind::Internal) + 1);
     EXPECT_EQ(errorKindName(ErrorKind::Internal), "internal");
     EXPECT_EQ(errorKindName(ErrorKind::Parse), "parse");
 }
@@ -141,4 +142,55 @@ TEST(Error, SourcePosDefaultsAndEquality) {
     EXPECT_EQ(p.column, 1u);
     EXPECT_EQ(p, (SourcePos{1, 1}));
     EXPECT_NE(p, (SourcePos{1, 2}));
+}
+
+TEST(Error, CorruptKindName) {
+    EXPECT_EQ(errorKindName(ErrorKind::Corrupt), "corrupt");
+}
+
+TEST(Error, CorruptMessage) {
+    auto e = errors::corrupt("catalog: bad magic");
+    expectMsg(e, ErrorKind::Corrupt, "database corrupt: catalog: bad magic");
+    EXPECT_FALSE(e.pos().has_value());
+}
+
+TEST(Error, CorruptEmptyDetail) {
+    auto e = errors::corrupt("");
+    EXPECT_EQ(e.kind(), ErrorKind::Corrupt);
+    EXPECT_NE(std::string(e.what()).find("database corrupt:"), std::string::npos);
+    EXPECT_FALSE(e.pos().has_value());
+}
+
+TEST(Error, CorruptHierarchy) {
+    bool asCorrupt = false;
+    try {
+        throw errors::corrupt("x");
+    } catch (const CorruptError&) {
+        asCorrupt = true;
+    }
+    EXPECT_TRUE(asCorrupt);
+
+    bool asLusql = false;
+    try {
+        throw errors::corrupt("x");
+    } catch (const LusqlError& e) {
+        asLusql = true;
+        EXPECT_EQ(e.kind(), ErrorKind::Corrupt);
+    }
+    EXPECT_TRUE(asLusql);
+
+    bool wrong = false;
+    try {
+        try {
+            throw errors::corrupt("x");
+        } catch (const SemanticError&) {
+            wrong = true;
+        } catch (const InternalError&) {
+            wrong = true;
+        } catch (const ParseError&) {
+            wrong = true;
+        }
+    } catch (const CorruptError&) {
+    }
+    EXPECT_FALSE(wrong);
 }

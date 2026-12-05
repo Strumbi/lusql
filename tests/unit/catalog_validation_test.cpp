@@ -228,5 +228,36 @@ TEST(CatalogValidation, NextIdUnchangedAfterFailedCreate) {
     EXPECT_EQ(c.createTable("b", cols()), 2u);
 }
 
+TEST(CatalogValidation, EmptyNamesRejected) {
+    Catalog c;
+    EXPECT_EQ(kindOf([&] { c.createTable("", cols()); }), ErrorKind::Internal);
+    EXPECT_EQ(kindOf([&] { c.createTable("t", {}); }), ErrorKind::Internal);
+    EXPECT_EQ(kindOf([&] { c.createTable("t", {{"", Type::Integer}}); }), ErrorKind::Internal);
+    EXPECT_EQ(kindOf([&] { c.createTable("t", {{"a", Type::Integer}, {"", Type::Text}}); }),
+              ErrorKind::Internal);
+    EXPECT_EQ(c, Catalog{});
+    EXPECT_FALSE(c.hasTable("t"));
+
+    c.createTable("t", cols());
+    Catalog before = c;
+    EXPECT_EQ(kindOf([&] { c.addColumn("t", {"", Type::Integer}); }), ErrorKind::Internal);
+    EXPECT_EQ(kindOf([&] { c.createIndex("", "t", "id", IndexKind::Hash); }), ErrorKind::Internal);
+    EXPECT_EQ(c, before);
+    EXPECT_EQ(c.createTable("u", cols()), 2u);
+}
+
+TEST(CatalogValidation, EmptyNameCheckedFirst) {
+    Catalog c;
+    c.createTable("t", cols());
+    Catalog before = c;
+    EXPECT_EQ(kindOf([&] { c.createTable("t", {{"", Type::Integer}}); }), ErrorKind::Internal);
+    EXPECT_EQ(kindOf([&] { c.addColumn("nope", {"", Type::Integer}); }), ErrorKind::Internal);
+    EXPECT_EQ(kindOf([&] { c.createIndex("", "nope", "id", IndexKind::BTree); }),
+              ErrorKind::Internal);
+    EXPECT_EQ(kindOf([&] { c.createIndex("", "t", "nope", IndexKind::BTree); }),
+              ErrorKind::Internal);
+    EXPECT_EQ(c, before);
+}
+
 } // namespace
 } // namespace lusql

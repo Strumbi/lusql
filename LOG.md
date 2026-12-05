@@ -503,3 +503,49 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - Negativni slučaj skripte `catalog_deps` nije automatiziran.
 
 ---
+
+## 2026-12-05 — Faza 3, korak 6: Serijalizacija Cataloga
+
+**Što je napravljeno:**
+- Nova vrsta greške `ErrorKind::Corrupt` (ime "corrupt", između `IndexExists` i `Internal`), klasa `CorruptError : LusqlError` i `errors::corrupt(detail)` s porukom `database corrupt: <detail>`. Detalj nosi prefiks izvora (`catalog: ...`).
+- Ispravljen `Error.KindNamesDistinctAndNonEmpty`: brojao je 12 vrsta, a sada se veže na `ErrorKind::Internal` kao zadnju vrstu.
+- `Catalog::serialize() const -> std::vector<std::uint8_t>` i `static Catalog::deserialize(std::span<const std::uint8_t>)` u novom `src/catalog/catalog_io.cpp`.
+- Novi `src/catalog/codec.h`: `fnv1a64`, `Writer` i `Reader` (Reader nikad ne čita preko kraja, a duljina stringa provjerava se prije alokacije).
+- Format v1 (binarni, little-endian, bajt po bajt, bez `memcpy` struktura):
+  - magic "LUSQLCAT", `u16` verzija 1, `u32` nextTableId, `u32` tableCount;
+  - tablice u poretku ključa (kao `listTables`): id, ime, stupci {ime, tag tipa}, indeksi {ime, stupac, vrsta}; ime tablice indeksa se ne sprema (vlasnik je tablica);
+  - `u64` FNV-1a-64 nad svim prethodnim bajtovima;
+  - stringovi s `u32` prefiksom duljine, bez escapiranja;
+  - tagovi su eksplicitni: tip 0=Integer 1=Text 2=Boolean 3=Double, vrsta indeksa 0=Hash 1=BTree.
+- Indeksi se spremaju samo kao definicije.
+- Popravak tijekom koraka: mutatori `createTable`, `addColumn` i `createIndex` sada odbijaju prazna imena stupaca/indeksa s `errors::internal` prije izmjene. Prije je `deserialize` odbijao catalog koji je javni API dopuštao. Redoslijed provjera (komentari u `catalog.h`):
+  - `createTable`: internal (prazno ime tablice, prazna lista stupaca ili prazno ime stupca), tableExists, duplicateColumn;
+  - `addColumn`: internal (prazno ime stupca), noSuchTable, duplicateColumn;
+  - `createIndex`: internal (prazno ime indeksa) pa ostale provjere, kako je navedeno u `catalog.h`.
+
+**Ključne odluke i zašto:**
+- Zasebna klasa `CorruptError`: oštećena datoteka nije semantička greška upita ni kršenje invarijante (`Internal`). Plan: faza 11 hvata korupciju po tipu.
+- Binarni format: prefiks duljine uklanja potrebu za escapiranjem, a checksum otkriva slučajno oštećenje (nije kriptografska zaštita). Plan: datoteka `catalog.bin` u fazi 11.
+- `deserialize` gradi lokalni Catalog i vraća ga tek nakon svih provjera (sve-ili-ništa). Svaka greška je `CorruptError`. Provjere:
+  - duljina, magic, verzija, checksum;
+  - brojači tablica, stupaca i indeksa naspram preostalih bajtova, prije alokacije;
+  - nepoznati tagovi tipa i vrste indeksa;
+  - prekinut zapis;
+  - semantičke invarijante: `nextTableId` nije 0; prazno ime tablice; tablica bez stupaca; id tablice 0, `>= nextTableId` ili dupliciran; duplicirana tablica (bez obzira na velika/mala slova); prazno ili duplicirano ime stupca; prazno ime indeksa; indeks na nepostojećem stupcu; duplicirano ime indeksa (globalno);
+  - višak bajtova nakon payloada.
+- Id-ovi i `nextTableId` čitaju se točno iz datoteke (`deserialize` puni privatna polja direktno), pa se `TableId` ne koristi ponovno ni nakon DROP-a i ponovnog učitavanja.
+- Pravilo: svaki catalog koji javni API dopusti mora proći round-trip.
+- Validacija u `deserialize` napisana je zasebno (ne dijeli kod s mutatorima), ali koristi iste primitive (`nameKey`, `identEquals`, `columnIndex`). Ekvivalentnost pokriva test `AnyApiBuiltCatalogRoundTrips`.
+- Nema ograničenja duljine imena osim veličine buffera; zasad nije potrebno.
+
+**Testovi:**
+- `CatalogSerialize`: 35 testova u `tests/unit/catalog_serialize_test.cpp`.
+- `Error`: +4 (`CorruptKindName`, `CorruptMessage`, `CorruptEmptyDetail`, `CorruptHierarchy`).
+- `CatalogValidation`: +2 (`EmptyNamesRejected`, `EmptyNameCheckedFirst`).
+- ctest 160/160 pod ASan/UBSan.
+
+**Otvoreno:**
+- Plan (faza 11): pisanje datoteke (tmp → fsync → rename) i učitavanje pri pokretanju. `serialize`/`deserialize` rade samo nad bajtovima.
+- Faza 3 je ovim korakom kompletna.
+
+---

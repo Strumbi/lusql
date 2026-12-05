@@ -70,6 +70,7 @@ add_library(lusql_core STATIC
   src/common/error.cpp
   src/common/ident.cpp
   src/catalog/catalog.cpp
+  src/catalog/catalog_io.cpp
   src/catalog/schema.cpp
 )
 add_library(lusql::core ALIAS lusql_core)
