@@ -83,15 +83,15 @@ lusql/
 
 ## Faza 2 — Temeljni tipovi (§2, §12)
 
-- [ ] 1. `Type` enum: `Integer` (pokriva `INTEGER`/`BIGINT`), `Text` (pokriva `TEXT`/`VARCHAR`), `Boolean`, `Double`; parsiranje imena tipa neovisno o velikim slovima.
-- [ ] 2. `Value` (`std::variant`) + pomoćne funkcije `isNull()`, `typeOf()`, `toString()` za ispis.
-- [ ] 3. **Jedna funkcija usporedbe** `Tri compare(const Value&, CmpOp, const Value&)`:
+- [x] 1. `Type` enum: `Integer` (pokriva `INTEGER`/`BIGINT`), `Text` (pokriva `TEXT`/`VARCHAR`), `Boolean`, `Double`; parsiranje imena tipa neovisno o velikim slovima.
+- [x] 2. `Value` (`std::variant`) + pomoćne funkcije `isNull()`, `typeOf()`, `toString()` za ispis.
+- [x] 3. **Jedna funkcija usporedbe** `Tri compare(const Value&, CmpOp, const Value&)`:
    - bilo koja strana NULL → `Unknown`
    - INTEGER ↔ INTEGER, TEXT ↔ TEXT, BOOL ↔ BOOL (opcionalno INTEGER ↔ DOUBLE)
    - nekompatibilni tipovi → interna greška (analyzer ih mora uhvatiti ranije)
-- [ ] 4. `Tri triAnd`, `triOr`, `triNot` prema tablicama istinitosti iz §2.
-- [ ] 5. `LusqlError` hijerarhija s točnim formatima poruka iz §12 (`no such table: x`, `ambiguous column: x`, …).
-- [ ] 6. `Row = std::vector<Value>`, `RID { uint32_t page; uint16_t slot; }` s `==`, `<` i hashom.
+- [x] 4. `Tri triAnd`, `triOr`, `triNot` prema tablicama istinitosti iz §2.
+- [x] 5. `LusqlError` hijerarhija s točnim formatima poruka iz §12 (`no such table: x`, `ambiguous column: x`, …).
+- [x] 6. `Row = std::vector<Value>`, `RID { uint32_t page; uint16_t slot; }` s `==`, `<` i hashom.
 
 **Testovi:** sve kombinacije AND/OR s Unknown; `NULL = NULL` → Unknown; usporedba 1000 vs 127 (§13); stringovi leksikografski.
 

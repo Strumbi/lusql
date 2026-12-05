@@ -150,3 +150,171 @@ Kronološki zapis napretka, odluka i testova Faze 1–13 (vidi `PLAN.md`). Redos
 Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 
 ---
+
+## 2026-12-05 — Faza 2, korak 1: Tipovi stupaca (`Type`)
+
+**Što je napravljeno:**
+- U javnom headeru `include/lusql/type.h`: `enum class Type : std::uint8_t { Integer, Text, Boolean, Double }`, `std::optional<Type> parseType(std::string_view) noexcept` i `std::string_view typeName(Type) noexcept`.
+- Implementacija u `src/common/type.cpp`, dodana u popis `lusql_core` u root `CMakeLists.txt`. Test `tests/unit/type_test.cpp` dodan u `lusql_tests` u `tests/CMakeLists.txt`.
+
+**Ključne odluke i zašto:**
+- `Type` je javan (`include/lusql`), jer će ga nositi javni `Result` i `.schema` (faza 10), a CLI nema `src/` u include pathu.
+- `parseType` vraća `optional` i ne baca. Grešku `unknown type: X`, s imenom kako je napisano, baca pozivatelj (Catalog u koraku 3.4 / analyzer).
+- Prihvaća točno 6 imena, neovisno o velikim/malim slovima: INTEGER, BIGINT, TEXT, VARCHAR, BOOLEAN, DOUBLE. Usporedba je ručna ASCII, bez locale-a. INT, BOOL, `VARCHAR(n)` i imena s razmacima se odbijaju (odluka korisnika).
+- `typeName` je kanonski: BIGINT se ispisuje kao INTEGER, a VARCHAR kao TEXT.
+
+**Testovi:**
+- `tests/unit/type_test.cpp`, suite `Type`, 7 testova (parsiranje INTEGER/TEXT/BOOLEAN/DOUBLE neovisno o velikim slovima, odbijanje nepoznatih imena, kanonska imena, round-trip, aliasi).
+- ctest 10/10 (2 Smoke, 7 Type, golden).
+
+**Otvoreno:**
+- `clang-format` nije instaliran na računalu, pa hook formatiranja nije djelovao. Kod je ručno pisan u postojećem stilu.
+- Sljedeće: korak 2.2.
+
+---
+
+## 2026-12-05 — Faza 2, korak 2: Vrijednosti (`Value`)
+
+**Što je napravljeno:**
+- U javnom headeru `include/lusql/value.h`: `struct Null`, `using Value = std::variant<Null, std::int64_t, std::string, bool, double>`, `using Row = std::vector<Value>`, konstanta `kNull` te funkcije `isNull`, `typeOf` (NULL daje `nullopt`), `toString`, `toSqlLiteral` i `makeInt/makeText/makeBool/makeDouble` (koriste `std::in_place_type`).
+- Implementacija u `src/common/value.cpp`; redoslijed alternativa fiksiran je s 4 `static_assert`a (za alternative na indeksima 1–4; `Null` na indeksu 0 nema svoj). Datoteka je dodana u popis `lusql_core` u root `CMakeLists.txt`, a `tests/unit/value_test.cpp` u `lusql_tests` u `tests/CMakeLists.txt`.
+
+**Ključne odluke i zašto:**
+- `Value` i `Row` su javni (`include/lusql`), jer će ih nositi javni `Result` (faza 10).
+- `toString`: NULL daje `NULL`, bool `TRUE`/`FALSE` (odluka korisnika), tekst je sirov, bez navodnika. Double se ispisuje s `%.15g`; ako `strtod` ne vrati isti broj, koristi se `%.17g`; ako rezultat sadrži samo znamenke i `-`, dodaje se `.0` (2.0 → `2.0`, 0.1+0.2 → `0.30000000000000004`, 1e20 → `1e+20`). `std::to_chars(double)` se ne koristi jer libc++ na macOS-u traži noviju deployment verziju.
+- `toSqlLiteral`: tekst u `'...'` s udvostručenim `'`.
+- `Value{"abc"}` drži string, a ne bool, jer se oslanja na C++20 P0608 (converting konstruktor varianta odbacuje sužavanje i ne-bool → bool). `make*` helperi ne ovise o tome.
+- `operator==` varianta je strukturna jednakost (NULL == NULL je true) i služi samo za kontejnere i testove. SQL usporedba ide isključivo kroz `compare()` (korak 2.3).
+
+**Testovi:**
+- `tests/unit/value_test.cpp`, suite `Value`, 7 testova (IsNull, TypeOf, ToString, ToSqlLiteral, Construction, ConstructionFromIntLiteral, Row).
+- ctest 17/17.
+
+**Otvoreno:**
+- Ispis NaN/inf je trenutno libc (`nan`, `inf`); postaje važno tek kad aritmetika može proizvesti te vrijednosti.
+- Eksponentni oblik (`1e+20`) ne dobiva `.0`; odlučiti uz golden testove (faza 10).
+- Sljedeće: korak 2.4. Dogovoreni redoslijed implementacije je 2.1, 2.2, 2.4, 2.5, 2.3, 2.6, jer `compare` (2.3) ovisi o `Tri` (2.4) i `LusqlError` (2.5).
+
+---
+
+## 2026-12-05 — Faza 2, korak 4: Logika s tri vrijednosti (`Tri`)
+
+**Što je napravljeno:**
+- U `src/common/tri.h`: `enum class Tri : std::uint8_t { False, True, Unknown }` te `constexpr` inline funkcije `triAnd`, `triOr`, `triNot`, `toTri` i `isTrue`.
+- U `src/common/tri.cpp`: `triName` ("TRUE"/"FALSE"/"UNKNOWN") i `operator<<`; header ne uključuje `<ostream>` (samo `<iosfwd>`). Datoteka je dodana u popis `lusql_core` u root `CMakeLists.txt`, a `tests/unit/tri_test.cpp` u `lusql_tests` u `tests/CMakeLists.txt`.
+
+**Ključne odluke i zašto:**
+- `Tri` je interni tip (`src/common/`) i ne izlazi kroz javni `Result`.
+- AND i OR prema §2: AND je FALSE ako je ijedna strana FALSE, TRUE samo ako su obje TRUE, inače UNKNOWN. OR je TRUE ako je ijedna TRUE, FALSE samo ako su obje FALSE, inače UNKNOWN. NOT (TRUE↔FALSE, UNKNOWN ostaje UNKNOWN) je standardna SQL logika s tri vrijednosti; §2 ga ne definira.
+- Nema implicitne pretvorbe `Tri` → `bool` (test to provjerava s `static_assert(!std::is_convertible_v<Tri, bool>)`). WHERE i JOIN ON moraju eksplicitno pozvati `isTrue()`, koji je istinit samo za TRUE.
+- Logika ne ovisi o numeričkom redoslijedu enuma.
+- Implementirano prije koraka 2.3, jer `compare()` vraća `Tri`.
+
+**Testovi:**
+- `tests/unit/tri_test.cpp`, suite `Tri`, 9 testova (AndFullTable, OrFullTable, Commutativity, Not, DoubleNegation, IsTrueOnlyForTrue, ToTri, Names, StreamOperator) plus `static_assert` provjere `constexpr`-a.
+- ctest 26/26.
+
+**Otvoreno:**
+- Nema otvorenih pitanja. Sljedeće: korak 2.5 (`LusqlError`), zatim 2.3 i 2.6.
+
+---
+
+## 2026-12-05 — Faza 2, korak 5: Greške (`LusqlError`)
+
+**Što je napravljeno:**
+- Javni header `include/lusql/error.h` i `src/common/error.cpp` (dodan u popis `lusql_core` u root `CMakeLists.txt`; `tests/unit/error_test.cpp` dodan u `lusql_tests` u `tests/CMakeLists.txt`).
+- `SourcePos {line, column}` (1-based, zadano 1, `operator==`).
+- `enum class ErrorKind` s 12 vrsta: Parse, Unsupported, UnknownTable, UnknownColumn, AmbiguousColumn, TableExists, DuplicateColumn, UnknownType, TypeMismatch, ValueCount, IndexExists, Internal. `errorKindName` vraća snake_case imena (npr. `unknown_table`).
+- `LusqlError : std::runtime_error` s `kind()` i `pos()`; podklase `ParseError`, `SemanticError`, `InternalError`; `namespace errors` s factory funkcijama.
+- Tekstovi poruka (`what()`):
+
+  | Vrsta | Poruka |
+  |---|---|
+  | Parse | `parse error at line L, column C: <detail>` |
+  | Unsupported | `unsupported: <feature>` |
+  | UnknownTable | `no such table: x` |
+  | UnknownColumn | `no such column: x` |
+  | AmbiguousColumn | `ambiguous column: x` |
+  | TableExists | `table already exists: x` |
+  | DuplicateColumn | `duplicate column: x` |
+  | UnknownType | `unknown type: X` |
+  | TypeMismatch | `type mismatch: <detail>` |
+  | ValueCount | `wrong number of values: expected N, got M` |
+  | IndexExists | `index already exists: x` |
+  | Internal | `internal error: <detail>` |
+
+**Ključne odluke i zašto:**
+- `namespace errors` je jedino mjesto gdje nastaju tekstovi poruka.
+- Poruke nemaju prefiks `error: `; dodaje ga formatter u fazi 10.
+- Pozicija ulazi u tekst samo kod Parse. Kod ostalih vrsta (npr. `unsupported` sa zadanom pozicijom) dostupna je samo kroz `pos()`, da poruke ostanu stabilne za golden testove.
+- Header je javni jer će greške izaći kroz `Result` (faza 10).
+- `unsupported` vraća baznu `LusqlError`, jer može nastati i u parseru i u analyzeru.
+- Odstupanje od plana: `SourcePos` ima zadane vrijednosti `= 1` i `operator== = default`; i dalje je agregat.
+- Poruke se slažu sa `std::string` / `std::to_string`, bez `<format>` i iostreama.
+- §12 doslovno navodi samo poruke `no such table: x`, `no such column: x` i `ambiguous column: x`; ostale su vrste u §12 opisane bez teksta, pa su tekstovi gore odluka implementacije. `IndexExists` i `Internal` nisu u §12; dodani su za catalog (indeksi) i za `compare()` s nekompatibilnim tipovima (korak 2.3).
+
+**Testovi:**
+- `tests/unit/error_test.cpp`, suite `Error`, 11 testova (ParseMessage, ParseMessageOtherPosition, Unsupported, UnsupportedWithPosKeepsTextWithoutPos, SemanticMessages, InternalMessage, NoPositionForSemanticAndInternal, CatchAsLusqlErrorAndStdException, CatchAsConcreteSubclasses, KindNamesDistinctAndNonEmpty, SourcePosDefaultsAndEquality).
+- ctest 37/37.
+
+**Otvoreno:**
+- Vrste grešaka za trajnost (npr. I/O) dodaju se u fazi 11.
+- Sljedeće: korak 2.3 (`compare`), zatim 2.6.
+
+---
+
+## 2026-12-05 — Faza 2, korak 3: Jedna funkcija usporedbe (`compare`)
+
+**Što je napravljeno:**
+- Interni header `src/common/compare.h` i `src/common/compare.cpp` (dodani u `lusql_core` u root `CMakeLists.txt`):
+  - `enum class CmpOp : std::uint8_t { Eq, Ne, Lt, Le, Gt, Ge }`
+  - `Tri compare(const Value&, CmpOp, const Value&)`: jedina usporedba vrijednosti u engineu
+  - `bool comparable(Type, Type) noexcept`: istinito samo za jednake tipove
+  - `cmpOpSymbol(CmpOp)`: `=`, `<>`, `<`, `<=`, `>`, `>=`
+  - `flip(CmpOp)`: Lt↔Gt, Le↔Ge, Eq i Ne ostaju
+- Algoritam `compare`:
+  1. Ako je ijedna strana NULL → UNKNOWN. Provjerava se prije tipova, pa NULL nikad ne baca.
+  2. Nekompatibilni tipovi → `errors::internal`, poruka `internal error: cannot compare INTEGER with TEXT`.
+  3. Svi tipovi se svode na `std::partial_ordering`: INTEGER `<=>` nad int64 (1000 > 127, §13), TEXT `std::string::compare` bajtno i case-sensitive (`"Z" < "a"`, `"10" < "9"`, bez kolacije), BOOLEAN FALSE < TRUE, DOUBLE `<=>`.
+  4. Unordered (NaN): `<>` je TRUE, ostali operatori FALSE.
+
+**Ključne odluke i zašto:**
+- INTEGER↔DOUBLE se u fazi 2 ne uspoređuje (odluka korisnika): nema DOUBLE literala ni aritmetike, a točna usporedba int64↔double iznad 2^53 nije trivijalna. Kasnije se dodaje samo u `comparable()` i `compare()`.
+- Nekompatibilni tipovi su interna greška, jer ih analyzer (faza 8) mora odbiti ranije kroz isti `comparable()`: jedan izvor pravila.
+- `flip` služi planneru (faza 9) za normalizaciju `lit op col` u `col flip(op) lit`.
+- Grep po `src/` i `include/` potvrdio je da nema druge SQL usporedbe vrijednosti; `operator==` varijante je samo strukturna jednakost.
+
+**Testovi:**
+- `tests/unit/compare_test.cpp`, suite `Compare`, 14 testova (NullEqualsNullIsUnknownForAllOps, NullWithAnythingIsUnknownWithoutThrow, NullAgeNotEqual30IsUnknown, Integer1000Vs127, IntegerBoundaries, TextLexicographic, Boolean, Double, DoubleNaN, IncompatibleTypesThrowInternal, IncompatibleMessage, Comparable, OpSymbol, FlipIsInvolutionAndSwapsSides).
+- ctest 51/51.
+
+**Otvoreno:**
+- Stil formatiranja u `src/common/` nije ujednačen (`tri.cpp` uvlači `case`, ostale datoteke prate `.clang-format`). `clang-format` nije instaliran; kad se instalira, jednom proći cijeli `src/common/`.
+- Sljedeće: korak 2.6 (`Row` i RID).
+
+---
+
+## 2026-12-05 — Faza 2, korak 6: Row i RID
+
+**Što je napravljeno:**
+- Header-only `src/common/rid.h`: `struct RID { std::uint32_t page = 0; std::uint16_t slot = 0; }` s defaultanim `operator==` i `operator<=>` (leksikografski: prvo `page`, zatim `slot`; constexpr).
+- Specijalizacija `std::hash<lusql::RID>` u `namespace std`, koja hashira `(std::uint64_t{page} << 16) | slot`.
+- `Row = std::vector<Value>` već postoji u `include/lusql/value.h` (korak 2.2) i nije dupliciran.
+- Nema novog `.cpp`, pa popis `lusql_core` nije mijenjan.
+
+**Ključne odluke i zašto:**
+- RID je interni tip (`src/common/`), a ne javni API.
+- Ključ hasha je injektivan: `page` i `slot` zajedno imaju 48 bita, pa različiti RID-ovi nikad ne daju isti ulaz u hash.
+- Defaultane usporedbe daju poredak po (`page`, `slot`).
+
+**Testovi:**
+- `tests/unit/rid_test.cpp`, suite `RID`, 6 testova + 3 `static_assert` za constexpr usporedbe (`==`, `!=`, `<`). ctest 57/57.
+- Napomena: argumenti poput `RID{1, 2}` u `EXPECT_TRUE` trebaju dodatne zagrade zbog zareza u makrou.
+- Stavke "Testovi" faze 2 iz PLAN.md pokrivene su postojećim testovima: AND/OR s Unknown (`Tri.AndFullTable`, `Tri.OrFullTable`, `Tri.Commutativity`), `NULL = NULL` → Unknown (`Compare.NullEqualsNullIsUnknownForAllOps`), 1000 vs 127 (`Compare.Integer1000Vs127`), stringovi leksikografski (`Compare.TextLexicographic`).
+
+**Otvoreno:**
+- Rizik za fazu 4: PLAN.md 4.2 kaže "RID = indeks slota (page=0)"; uz `uint16_t slot` to ograničava `InMemoryStorage` na 65 536 redaka. Prijedlog za storage-agenta (nije odluka): redak s indeksom `i` dobiva `page = i >> 16`, `slot = i & 0xFFFF`, što daje 2^48 adresa, a poredak RID-ova ostaje jednak redoslijedu umetanja.
+- `clang-format` i dalje nije instaliran, pa stil u `src/common/` nije ujednačen.
+- Faza 2 je ovim korakom kompletna.
+
+---

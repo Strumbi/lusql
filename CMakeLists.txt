@@ -63,6 +63,11 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(lusql_core STATIC
   src/common/version.cpp
+  src/common/type.cpp
+  src/common/value.cpp
+  src/common/tri.cpp
+  src/common/compare.cpp
+  src/common/error.cpp
 )
 add_library(lusql::core ALIAS lusql_core)
 target_include_directories(lusql_core
