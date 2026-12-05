@@ -112,7 +112,7 @@ lusql/
 
 ## Faza 4 — StorageEngine + InMemoryStorage (§1, §7)
 
-- [ ] 1. Apstraktno sučelje `StorageEngine`:
+- [x] 1. Apstraktno sučelje `StorageEngine`:
    ```cpp
    virtual RID   insert(TableId, const Row&) = 0;
    virtual Row   get(TableId, RID) = 0;

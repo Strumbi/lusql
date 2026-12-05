@@ -20,6 +20,7 @@ add_executable(lusql_tests
   unit/rid_test.cpp
   unit/schema_test.cpp
   unit/smoke_test.cpp
+  unit/storage_engine_test.cpp
   unit/tri_test.cpp
   unit/type_test.cpp
   unit/value_test.cpp
@@ -46,4 +47,15 @@ add_custom_target(golden-update
 # Korak 3.5: catalog smije ovisiti samo o common/ (type, error, ident).
 add_test(NAME catalog_deps
   COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/catalog
-          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_catalog_deps.cmake)
+          -DMODULE=catalog
+          "-DALLOWED=common/ident.h|lusql/type.h|lusql/error.h"
+          "-DALLOWED_PREFIXES=catalog/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+
+# Korak 4.1: storage smije ovisiti samo o common/, lusql/ i catalog/schema.h (ne catalog/catalog.h).
+add_test(NAME storage_deps
+  COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/storage
+          -DMODULE=storage
+          "-DALLOWED=catalog/schema.h"
+          "-DALLOWED_PREFIXES=storage/|common/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)

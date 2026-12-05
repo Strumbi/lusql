@@ -577,3 +577,40 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - GCC 13 ima poznata lažna upozorenja `-Wdangling-reference` (uz `-Werror`); pratiti u budućem kodu.
 
 ---
+
+## 2026-12-05 — Faza 4, korak 1: StorageEngine + InMemoryStorage (sučelje)
+
+**Što je napravljeno:**
+- Novi header-only `src/storage/storage_engine.h` (CMake popis izvora nije mijenjan):
+  - `using ScanItem = std::pair<RID, Row>`;
+  - `RowIterator` s `next() -> std::optional<ScanItem>`;
+  - `StorageEngine` s `createTable(TableId, std::vector<Type>)`, `dropTable`, `addColumn(TableId, Type)`, `insert -> RID`, `get -> Row` (nije const), `update`, `remove` i `scan -> std::unique_ptr<RowIterator>`.
+  - Kopiranje je obrisano (time je premještanje implicitno nedostupno), destruktori su virtualni.
+- `tests/check_catalog_deps.cmake` preimenovan u parametriziranu `tests/check_module_deps.cmake` (parametri `DIR`, `MODULE`, `ALLOWED`, `ALLOWED_PREFIXES`). ctest `catalog_deps` zadržava ime, dodan je ctest `storage_deps` (dopušta `catalog/schema.h` i prefikse `storage/`, `common/`, `lusql/`). Stariji unosi koji spominju `check_catalog_deps.cmake` su povijesni.
+
+**Ključne odluke i zašto:**
+- D1 ovisnosti: storage smije uključivati samo `common/`, `lusql/{value,type,error}.h` i `catalog/schema.h` (zbog `TableId`; u fazi 5 i `IndexKind`), nikad `catalog/catalog.h`. Catalog ne ovisi o storageu.
+- D2: storage drži vlastitu kopiju tipova stupaca, ne referencu na Catalog. Catalog je vrijednosni tip (rizik životnog vijeka i neusklađenosti), a `PersistentStorage` (§9, faza 11) dekodira retke prema shemi, pa sam broj stupaca nije dovoljan. Engine (faza 9) prepisuje tipove iz `TableSchema`.
+- D3: `createIndex`/`dropIndex` se ne deklariraju u fazi 4; potpis ovisi o sučelju `Index` iz koraka 5.1.
+- D4: sve greške storagea su `errors::internal("storage: ...")`, jer analyzer i executor jamče valjan `TableId`, RID, širinu i tipove; odstupanje je kršenje invarijante. Jaka garancija: provjera prije izmjene. NULL je dopušten u svakom stupcu; INTEGER u DOUBLE stupac mora pretvoriti executor prije storagea.
+- D5/D6: `get` i `scan` vraćaju kopiju dopunjenu NULL-om do trenutne širine, spremljeni red se ne mijenja; `insert` i `update` traže punu trenutnu širinu.
+- D7: mapiranje slota u RID je `page = i >> 16`, `slot = i & 0xFFFF` (2^48 adresa, poredak RID-a = redoslijed umetanja, nema granice od 65 536 redaka za benchmark ≥10 000 i testove s 10–50× više podataka). To svjesno odstupa od teksta PLAN.md 4.2 ("RID = indeks slota (page=0)"); implementacija dolazi u koraku 4.2. Slotovi se ne koriste ponovno.
+- D8: ugovor iteratora (komentar u headeru):
+  1. pozivatelj ne mijenja tablicu dok iterator nije potrošen (DML je validate-then-apply); implementacija i tada jamči da nema UB-a (svojstvo implementacije, ne ugovor);
+  2. ako je tablica dropana dok iterator živi, sljedeći `next()` baca `internal("storage: table N dropped during scan")`;
+  3. iterator ne smije nadživjeti storage (UB);
+  4. nakon kraja `next()` uvijek vraća `nullopt`;
+  5. ponovno otvaranje je novi poziv `StorageEngine::scan()`.
+
+**Testovi:**
+- `tests/unit/storage_engine_test.cpp`: `StorageEngineIface` (`IsAbstractWithVirtualDtor`, `NotCopyable`, `FakeUsableThroughBasePointer`) i `RowIteratorIface.EmptyIteratorReturnsNullopt`.
+- ctest `storage_deps` (provjera includea) i `catalog_deps` (nakon preimenovanja skripte).
+- ctest 165/165 pod ASan/UBSan.
+
+**Otvoreno:**
+- Korak 4.2: implementacija `InMemoryStorage` (mapiranje RID-a po D7).
+- Faza 5: dodaje `createIndex`/`dropIndexesOf`; `update` i `remove` moraju pročitati stari red radi ključa.
+- Faza 9: executor pretvara INTEGER → DOUBLE prije storagea; atomarnost DDL-a Catalog + Storage na razini naredbe.
+- Faza 11: `PersistentStorage` mora registrirati tablice iz učitanog Cataloga (`createTable` kao attach ili zaseban `openTable`).
+
+---

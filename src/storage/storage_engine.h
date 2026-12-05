@@ -1,0 +1,98 @@
+// Ugovor modula storage (zahtjevi §1, §7):
+// - Ovisi samo o common/, lusql/{value,type,error}.h i catalog/schema.h (samo zbog TableId).
+//   Ne uključuje catalog/catalog.h ni pipeline; sheme drži kao vlastitu kopiju tipova stupaca.
+// - Storage je jedino mjesto koje mijenja retke.
+// - Sve greške su errors::internal("storage: ...") i imaju jaku garanciju: prvo provjera, tek onda
+// izmjena.
+#pragma once
+
+#include "catalog/schema.h"
+#include "common/rid.h"
+#include "lusql/type.h"
+#include "lusql/value.h"
+
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
+
+namespace lusql {
+
+using ScanItem = std::pair<RID, Row>;
+
+// Lijeni iterator po živim redovima tablice; ne kopira cijelu tablicu.
+// Ugovor:
+// 1. Pozivatelj ne mijenja tablicu dok iterator nije potrošen (DML je validate-then-apply).
+//    Implementacija i tada jamči da nema UB-a (svojstvo implementacije, ne ugovor).
+// 2. Ako je tablica dropana dok iterator živi, sljedeći next() baca
+//    internal("storage: table N dropped during scan").
+// 3. Iterator ne smije nadživjeti storage (UB).
+// 4. Nakon kraja next() uvijek vraća nullopt.
+// 5. Ponovno otvaranje = novi poziv StorageEngine::scan().
+class RowIterator {
+  public:
+    virtual ~RowIterator() = default;
+
+    // Sljedeći živi red (tombstonei se preskaču) dopunjen NULL-ovima do trenutne širine
+    // tablice, ili nullopt na kraju.
+    virtual std::optional<ScanItem> next() = 0;
+
+  protected:
+    RowIterator() = default;
+    RowIterator(const RowIterator&) = delete;
+    RowIterator& operator=(const RowIterator&) = delete;
+};
+
+// Apstraktni storage redaka. Nije kopirljiv ni premjestiv.
+// Zajednički uvjeti grešaka (internal):
+// - nepoznat TableId (u bilo kojoj metodi): "storage: unknown table id N"
+// - RID izvan raspona: "storage: rid (p,s) out of range in table N"
+// - RID na tombstoneu (get, update, remove; i dvostruki remove): "storage: rid (p,s) is deleted in
+// table N"
+// - row.size() != trenutna širina: "storage: row has K values, table N has W columns"
+// - vrijednost koja nije NULL, a typeOf(v) != tip stupca: "storage: type mismatch at column i"
+//   (NULL je dopušten svugdje)
+class StorageEngine {
+  public:
+    virtual ~StorageEngine() = default;
+    StorageEngine(const StorageEngine&) = delete;
+    StorageEngine& operator=(const StorageEngine&) = delete;
+
+    // Stvara praznu tablicu s danim tipovima stupaca (vlastita kopija, ne referenca na Catalog).
+    // Baca internal za id 0 (kInvalidTableId), već postojeći id ili praznu listu tipova.
+    virtual void createTable(TableId id, std::vector<Type> columnTypes) = 0;
+
+    // Briše tablicu sa svim redcima. Baca internal za nepoznat id.
+    virtual void dropTable(TableId id) = 0;
+
+    // Dodaje stupac na kraj. Postojeći retci se ne prepisuju; get i scan za njih vraćaju NULL.
+    // Baca internal za nepoznat id.
+    virtual void addColumn(TableId id, Type type) = 0;
+
+    // Sprema red i vraća njegov RID. Red mora imati točno trenutnu širinu tablice, a tipovi
+    // moraju odgovarati (NULL svugdje dopušten). Ažurira sve indekse tablice.
+    virtual RID insert(TableId id, const Row& row) = 0;
+
+    // Vraća kopiju retka dopunjenu NULL-ovima do trenutne širine; spremljeni red se ne mijenja.
+    // Nije const. Baca internal za RID izvan raspona ili na tombstoneu.
+    virtual Row get(TableId id, RID rid) = 0;
+
+    // Zamjenjuje cijeli red (novi red mora biti pune trenutne širine, i na prije kratkom retku).
+    // RID ostaje stabilan: ako novi red ne stane na staro mjesto, zapis se seli, a na starom
+    // slotu ostaje forward pointer. Ažurira sve indekse. Baca internal za RID izvan raspona,
+    // tombstone, krivu širinu ili tip.
+    virtual void update(TableId id, RID rid, const Row& row) = 0;
+
+    // Postavlja tombstone; RID se nikad ne koristi ponovno. Ažurira sve indekse.
+    // Baca internal za RID izvan raspona ili već obrisan red.
+    virtual void remove(TableId id, RID rid) = 0;
+
+    // Otvara lijeni iterator po živim redovima (vidi ugovor u RowIterator).
+    // Baca internal za nepoznat id.
+    virtual std::unique_ptr<RowIterator> scan(TableId id) = 0;
+
+  protected:
+    StorageEngine() = default;
+};
+
+} // namespace lusql
