@@ -83,7 +83,7 @@ lusql/
 
 ## Faza 2 — Temeljni tipovi (§2, §12)
 
-- [ ] 1. `Type` enum: `Integer` (pokriva `INTEGER`/`BIGINT`), `Text` (pokriva `TEXT`/`VARCHAR`), `Boolean`, `Double`; parsiranje imena tipa neovisno o velikim slovima.
+- [x] 1. `Type` enum: `Integer` (pokriva `INTEGER`/`BIGINT`), `Text` (pokriva `TEXT`/`VARCHAR`), `Boolean`, `Double`; parsiranje imena tipa neovisno o velikim slovima.
 - [ ] 2. `Value` (`std::variant`) + pomoćne funkcije `isNull()`, `typeOf()`, `toString()` za ispis.
 - [ ] 3. **Jedna funkcija usporedbe** `Tri compare(const Value&, CmpOp, const Value&)`:
    - bilo koja strana NULL → `Unknown`

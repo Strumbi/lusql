@@ -150,3 +150,25 @@ Kronološki zapis napretka, odluka i testova Faze 1–13 (vidi `PLAN.md`). Redos
 Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 
 ---
+
+## 2026-12-05 — Faza 2, korak 1: Tipovi stupaca (`Type`)
+
+**Što je napravljeno:**
+- U javnom headeru `include/lusql/type.h`: `enum class Type : std::uint8_t { Integer, Text, Boolean, Double }`, `std::optional<Type> parseType(std::string_view) noexcept` i `std::string_view typeName(Type) noexcept`.
+- Implementacija u `src/common/type.cpp`, dodana u popis `lusql_core` u root `CMakeLists.txt`. Test `tests/unit/type_test.cpp` dodan u `lusql_tests` u `tests/CMakeLists.txt`.
+
+**Ključne odluke i zašto:**
+- `Type` je javan (`include/lusql`), jer će ga nositi javni `Result` i `.schema` (faza 10), a CLI nema `src/` u include pathu.
+- `parseType` vraća `optional` i ne baca. Grešku `unknown type: X`, s imenom kako je napisano, baca pozivatelj (Catalog u koraku 3.4 / analyzer).
+- Prihvaća točno 6 imena, neovisno o velikim/malim slovima: INTEGER, BIGINT, TEXT, VARCHAR, BOOLEAN, DOUBLE. Usporedba je ručna ASCII, bez locale-a. INT, BOOL, `VARCHAR(n)` i imena s razmacima se odbijaju (odluka korisnika).
+- `typeName` je kanonski: BIGINT se ispisuje kao INTEGER, a VARCHAR kao TEXT.
+
+**Testovi:**
+- `tests/unit/type_test.cpp`, suite `Type`, 7 testova (parsiranje INTEGER/TEXT/BOOLEAN/DOUBLE neovisno o velikim slovima, odbijanje nepoznatih imena, kanonska imena, round-trip, aliasi).
+- ctest 10/10 (2 Smoke, 7 Type, golden).
+
+**Otvoreno:**
+- `clang-format` nije instaliran na računalu, pa hook formatiranja nije djelovao. Kod je ručno pisan u postojećem stilu.
+- Sljedeće: korak 2.2.
+
+---
