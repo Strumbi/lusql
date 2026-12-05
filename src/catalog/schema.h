@@ -47,4 +47,7 @@ struct TableSchema {
     friend bool operator==(const TableSchema&, const TableSchema&) = default;
 };
 
+// parseType, ali baca errors::unknownType(spelling) (izvorni oblik) umjesto nullopt.
+Type requireType(std::string_view spelling);
+
 } // namespace lusql

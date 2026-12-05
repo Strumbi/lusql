@@ -12,6 +12,7 @@ FetchContent_MakeAvailable(googletest)
 # Jedna datoteka po modulu; novi moduli se dodaju u ovaj popis.
 add_executable(lusql_tests
   unit/catalog_test.cpp
+  unit/catalog_validation_test.cpp
   unit/compare_test.cpp
   unit/error_test.cpp
   unit/ident_test.cpp

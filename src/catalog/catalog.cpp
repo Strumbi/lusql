@@ -1,6 +1,7 @@
 #include "catalog/catalog.h"
 
 #include "catalog/name_key.h"
+#include "common/ident.h"
 #include "lusql/error.h"
 
 #include <utility>
@@ -11,16 +12,22 @@ TableId Catalog::createTable(std::string_view name, std::vector<ColumnDef> colum
     if (name.empty() || columns.empty()) {
         throw errors::internal("createTable: empty name or no columns");
     }
+    std::string key = nameKey(name);
+    if (tables_.count(key) != 0) {
+        throw errors::tableExists(name);
+    }
+    for (std::size_t i = 1; i < columns.size(); ++i) {
+        for (std::size_t j = 0; j < i; ++j) {
+            if (identEquals(columns[i].name, columns[j].name)) {
+                throw errors::duplicateColumn(columns[i].name);
+            }
+        }
+    }
     TableSchema schema;
     schema.id = nextTableId_;
     schema.name = std::string(name);
     schema.columns = std::move(columns);
-    // Provjere duplikata dolaze u koraku 3.4; postojeći ključ se ne prepisuje.
-    auto [it, inserted] = tables_.try_emplace(nameKey(name), std::move(schema));
-    (void)it;
-    if (!inserted) {
-        throw errors::internal("createTable: table already registered");
-    }
+    tables_.emplace(std::move(key), std::move(schema));
     return nextTableId_++;
 }
 
@@ -39,6 +46,9 @@ std::size_t Catalog::addColumn(std::string_view table, ColumnDef column) {
     if (it == tables_.end()) {
         throw errors::noSuchTable(table);
     }
+    if (it->second.columnIndex(column.name)) {
+        throw errors::duplicateColumn(column.name);
+    }
     it->second.columns.push_back(std::move(column));
     return it->second.columns.size() - 1;
 }
@@ -53,6 +63,13 @@ IndexDef Catalog::createIndex(std::string_view indexName, std::string_view table
     auto pos = schema.columnIndex(column);
     if (!pos) {
         throw errors::noSuchColumn(column);
+    }
+    for (const auto& [key, t] : tables_) {
+        for (const IndexDef& ix : t.indexes) {
+            if (identEquals(ix.name, indexName)) {
+                throw errors::indexExists(indexName);
+            }
+        }
     }
     IndexDef def{std::string(indexName), schema.name, schema.columns[*pos].name, kind};
     schema.indexes.push_back(def);

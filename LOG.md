@@ -439,3 +439,34 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - `src/catalog/schema.cpp` još uključuje `catalog/name_key.h`, iako `nameKey` koristi samo u komentaru. Čišćenje je planirano u koraku 3.5.
 
 ---
+
+## 2026-12-05 — Faza 3, korak 4: Validacije
+
+**Što je napravljeno:**
+- `src/catalog/schema.{h,cpp}`: nova funkcija `requireType(std::string_view)`. Poziva `parseType`, a na `nullopt` baca `errors::unknownType(spelling)` s izvornim pisanjem tipa.
+- `Catalog::createTable`:
+  - prazno ime ili prazna lista stupaca daje internal grešku;
+  - postojeća tablica daje grešku `tableExists(name)`;
+  - duplikat stupca daje `duplicateColumn` s drugim pojavljivanjem onako kako je napisano (usporedba je case-insensitive).
+  - Time je zamijenjena privremena greška "already registered" iz koraka 3.2.
+- `Catalog::addColumn`: prvo `noSuchTable`, zatim `duplicateColumn`.
+- `Catalog::createIndex`: redoslijed provjera je tablica, stupac, pa ime indeksa. Ime indeksa je globalno jedinstveno i case-insensitive (`indexExists`).
+- Komentari u `src/catalog/catalog.h` opisuju redoslijed bacanja grešaka.
+- Iz `src/catalog/schema.cpp` uklonjen je nekorišteni include `catalog/name_key.h` (zatvara otvorenu točku iz koraka 3.3).
+
+**Ključne odluke i zašto:**
+- `requireType` postoji jer je Catalog API tipiziran (`Type`), pa nepoznat tip ne može doći do Cataloga. Plan: helper koristi sloj koji veže CREATE TABLE/ADD COLUMN (analyzer, faza 8). `parseType` sam ne baca (odluka iz koraka 2.1).
+- Tablice i indeksi imaju odvojene prostore imena (ime indeksa smije biti jednako imenu tablice).
+- Više indeksa s različitim imenima na istom stupcu je dozvoljeno.
+- Ime indeksa ponovno je slobodno nakon `dropIndexesOf` ili `dropTable`.
+- Sve provjere izvode se prije bilo kakve izmjene (jaka garancija), pa neuspjeli `createTable` ne troši `TableId`.
+- Nema zasebnih `validate*` helpera; provjere su u samim mutatorima.
+
+**Testovi:** nova `tests/unit/catalog_validation_test.cpp` (dodana u `tests/CMakeLists.txt`), suite `CatalogValidation`, 18 testova: `CreateExistingTableThrows`, `CreateExistingTableDifferentCaseThrows`, `DuplicateColumnInCreateThrows`, `DuplicateColumnDifferentCaseThrows`, `TableExistsTakesPrecedenceOverDuplicateColumn`, `AddDuplicateColumnThrows`, `AddDuplicateColumnDifferentCaseThrows`, `AddColumnUnknownTableTakesPrecedence`, `RequireTypeAcceptsAllSpellings`, `RequireTypeUnknownThrows`, `IndexNameGloballyUnique`, `IndexNameCaseInsensitive`, `IndexNameMayEqualTableName`, `TwoIndexesSameColumnAllowed`, `IndexCheckOrder`, `IndexNameFreeAfterDrop`, `FailedCallLeavesCatalogUnchanged`, `NextIdUnchangedAfterFailedCreate`. ctest 117/117.
+
+**Otvoreno:**
+- Plan: DDL atomarnost na razini naredbe (§4) testirat će se kad postoji Engine.
+- Planirano za korak 3.5 (PLAN.md 3.5): "Catalog ne drži podatke; Catalog ne ovisi ni o čemu osim common/."
+- Planirano za korak 3.6 (PLAN.md 3.6): serijalizacija; deserijalizacija mora primijeniti iste invarijante kao mutatori.
+
+---

@@ -1,7 +1,7 @@
 #include "catalog/schema.h"
 
-#include "catalog/name_key.h"
 #include "common/ident.h"
+#include "lusql/error.h"
 
 namespace lusql {
 
@@ -23,6 +23,13 @@ std::optional<std::size_t> TableSchema::columnIndex(std::string_view colName) co
         }
     }
     return std::nullopt;
+}
+
+Type requireType(std::string_view spelling) {
+    if (auto t = parseType(spelling)) {
+        return *t;
+    }
+    throw errors::unknownType(spelling);
 }
 
 } // namespace lusql

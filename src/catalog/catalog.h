@@ -17,17 +17,25 @@ namespace lusql {
 class Catalog {
   public:
     // Stvara tablicu i vraća njezin novi id (od 1, monotono, nikad ponovno).
+    // Baca, ovim redoslijedom: internal (prazno ime ili prazna lista stupaca),
+    // tableExists, duplicateColumn (drugo pojavljivanje imena stupca).
+    // Jaka garancija: pri grešci catalog ostaje nepromijenjen.
     TableId createTable(std::string_view name, std::vector<ColumnDef> columns);
 
     // Briše tablicu zajedno s indeksima i vraća obrisanu shemu.
     // Baca noSuchTable.
     TableSchema dropTable(std::string_view name);
 
-    // Dodaje stupac na kraj i vraća njegovu poziciju. Baca noSuchTable.
+    // Dodaje stupac na kraj i vraća njegovu poziciju.
+    // Baca, ovim redoslijedom: noSuchTable, duplicateColumn.
+    // Jaka garancija: pri grešci shema ostaje nepromijenjena.
     std::size_t addColumn(std::string_view table, ColumnDef column);
 
     // Upisuje indeks u shemu tablice i vraća kanonski IndexDef (imena tablice i
-    // stupca iz sheme). Baca noSuchTable, noSuchColumn.
+    // stupca iz sheme). Baca, ovim redoslijedom: noSuchTable, noSuchColumn,
+    // indexExists (ime indeksa je jedinstveno globalno, preko svih tablica,
+    // bez obzira na velika i mala slova).
+    // Jaka garancija: pri grešci shema ostaje nepromijenjena.
     IndexDef createIndex(std::string_view indexName, std::string_view table,
                          std::string_view column, IndexKind kind);
 
@@ -46,8 +54,7 @@ class Catalog {
     std::vector<const TableSchema*> tables() const;
 
     // Baca noSuchTable; nullopt ako stupca nema.
-    std::optional<std::size_t> columnIndex(std::string_view table,
-                                           std::string_view column) const;
+    std::optional<std::size_t> columnIndex(std::string_view table, std::string_view column) const;
 
     friend bool operator==(const Catalog&, const Catalog&) = default;
 
