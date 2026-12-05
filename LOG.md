@@ -172,3 +172,27 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - Sljedeće: korak 2.2.
 
 ---
+
+## 2026-12-05 — Faza 2, korak 2: Vrijednosti (`Value`)
+
+**Što je napravljeno:**
+- U javnom headeru `include/lusql/value.h`: `struct Null`, `using Value = std::variant<Null, std::int64_t, std::string, bool, double>`, `using Row = std::vector<Value>`, konstanta `kNull` te funkcije `isNull`, `typeOf` (NULL daje `nullopt`), `toString`, `toSqlLiteral` i `makeInt/makeText/makeBool/makeDouble` (koriste `std::in_place_type`).
+- Implementacija u `src/common/value.cpp`; redoslijed alternativa fiksiran je s 4 `static_assert`a (za alternative na indeksima 1–4; `Null` na indeksu 0 nema svoj). Datoteka je dodana u popis `lusql_core` u root `CMakeLists.txt`, a `tests/unit/value_test.cpp` u `lusql_tests` u `tests/CMakeLists.txt`.
+
+**Ključne odluke i zašto:**
+- `Value` i `Row` su javni (`include/lusql`), jer će ih nositi javni `Result` (faza 10).
+- `toString`: NULL daje `NULL`, bool `TRUE`/`FALSE` (odluka korisnika), tekst je sirov, bez navodnika. Double se ispisuje s `%.15g`; ako `strtod` ne vrati isti broj, koristi se `%.17g`; ako rezultat sadrži samo znamenke i `-`, dodaje se `.0` (2.0 → `2.0`, 0.1+0.2 → `0.30000000000000004`, 1e20 → `1e+20`). `std::to_chars(double)` se ne koristi jer libc++ na macOS-u traži noviju deployment verziju.
+- `toSqlLiteral`: tekst u `'...'` s udvostručenim `'`.
+- `Value{"abc"}` drži string, a ne bool, jer se oslanja na C++20 P0608 (converting konstruktor varianta odbacuje sužavanje i ne-bool → bool). `make*` helperi ne ovise o tome.
+- `operator==` varianta je strukturna jednakost (NULL == NULL je true) i služi samo za kontejnere i testove. SQL usporedba ide isključivo kroz `compare()` (korak 2.3).
+
+**Testovi:**
+- `tests/unit/value_test.cpp`, suite `Value`, 7 testova (IsNull, TypeOf, ToString, ToSqlLiteral, Construction, ConstructionFromIntLiteral, Row).
+- ctest 17/17.
+
+**Otvoreno:**
+- Ispis NaN/inf je trenutno libc (`nan`, `inf`); postaje važno tek kad aritmetika može proizvesti te vrijednosti.
+- Eksponentni oblik (`1e+20`) ne dobiva `.0`; odlučiti uz golden testove (faza 10).
+- Sljedeće: korak 2.4. Dogovoreni redoslijed implementacije je 2.1, 2.2, 2.4, 2.5, 2.3, 2.6, jer `compare` (2.3) ovisi o `Tri` (2.4) i `LusqlError` (2.5).
+
+---

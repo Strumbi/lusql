@@ -13,6 +13,7 @@ FetchContent_MakeAvailable(googletest)
 add_executable(lusql_tests
   unit/smoke_test.cpp
   unit/type_test.cpp
+  unit/value_test.cpp
 )
 target_include_directories(lusql_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(lusql_tests PRIVATE lusql::core lusql::warnings GTest::gtest_main)
