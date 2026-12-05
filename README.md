@@ -37,6 +37,13 @@ cmake --build build/release
 - `-DLUSQL_SANITIZE=OFF` — isključi Address/Undefined sanitizere (zadano ON u Debug)
 - `-DLUSQL_BUILD_TESTS=OFF` — preskoči testove (zadano ON)
 
+**CI:** GitHub Actions (`.github/workflows/ci.yml`) na svaki PR i push na `main` gradi i testira projekt na Linuxu (GCC, Clang) i macOS-u, u Debugu (ASan/UBSan) i Releaseu, te provjerava formatiranje clang-formatom. Lokalna provjera formata, ista kao u `format` jobu (CI koristi clang-format 23.1.5):
+```bash
+git ls-files -z -- 'src/*.cpp' 'src/*.h' 'include/*.cpp' 'include/*.h' \
+  'tests/*.cpp' 'tests/*.h' 'bench/*.cpp' 'bench/*.h' \
+  | xargs -0 clang-format --dry-run --Werror
+```
+
 ---
 
 ## Struktura repozitorija

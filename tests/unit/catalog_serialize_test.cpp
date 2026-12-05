@@ -63,8 +63,8 @@ codec::Writer header(std::uint32_t nextId, std::uint32_t tableCount) {
 using Col = std::pair<std::string, std::uint8_t>;
 using Idx = std::tuple<std::string, std::string, std::uint8_t>;
 
-void table(codec::Writer& w, std::uint32_t id, const std::string& name, const std::vector<Col>& cols,
-           const std::vector<Idx>& idx = {}) {
+void table(codec::Writer& w, std::uint32_t id, const std::string& name,
+           const std::vector<Col>& cols, const std::vector<Idx>& idx = {}) {
     w.u32(id);
     w.str(name);
     w.u32(static_cast<std::uint32_t>(cols.size()));
@@ -199,8 +199,8 @@ TEST(CatalogSerialize, PreservesIndexOrder) {
 
 TEST(CatalogSerialize, NamesWithSpecialBytes) {
     const std::string nul("a\0b", 3);
-    const std::vector<std::string> names = {"with space", "it's", "say \"hi\"", "line\nbreak", nul,
-                                            "\xC4\x8D\xC4\x87 \xE2\x82\xAC"};
+    const std::vector<std::string> names = {"with space",  "it's", "say \"hi\"",
+                                            "line\nbreak", nul,    "\xC4\x8D\xC4\x87 \xE2\x82\xAC"};
     Catalog c;
     std::vector<ColumnDef> cols;
     for (const auto& n : names) {
@@ -216,10 +216,8 @@ TEST(CatalogSerialize, NamesWithSpecialBytes) {
 
 TEST(CatalogSerialize, AllTypesAndKinds) {
     Catalog c;
-    c.createTable("t", {{"i", Type::Integer},
-                        {"s", Type::Text},
-                        {"b", Type::Boolean},
-                        {"d", Type::Double}});
+    c.createTable(
+        "t", {{"i", Type::Integer}, {"s", Type::Text}, {"b", Type::Boolean}, {"d", Type::Double}});
     c.createIndex("h", "t", "i", IndexKind::Hash);
     c.createIndex("bt", "t", "d", IndexKind::BTree);
     Catalog d = Catalog::deserialize(c.serialize());

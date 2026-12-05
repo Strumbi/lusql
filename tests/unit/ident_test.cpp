@@ -56,7 +56,8 @@ TEST(Ident, KeyPreservesLengthAndNonLetters) {
 }
 
 TEST(Ident, EqualsMatchesKey) {
-    const std::string_view samples[] = {"", "a", "A", "Users", "uSERS", "Č", "č", "ČVOR", "Čvor", "x_1", "X_1", "x_2"};
+    const std::string_view samples[] = {"",  "a",    "A",    "Users", "uSERS", "Č",
+                                        "č", "ČVOR", "Čvor", "x_1",   "X_1",   "x_2"};
     for (auto a : samples) {
         for (auto b : samples) {
             EXPECT_EQ(identEquals(a, b), identKey(a) == identKey(b)) << a << " vs " << b;

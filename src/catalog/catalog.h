@@ -41,8 +41,9 @@ class Catalog {
 
     // Upisuje indeks u shemu tablice i vraća kanonski IndexDef (imena tablice i
     // stupca iz sheme). Baca, ovim redoslijedom: internal (prazno ime indeksa),
-    // noSuchTable, noSuchColumn, indexExists (ime indeksa je jedinstveno globalno, preko svih tablica,
-    // bez obzira na velika i mala slova).
+    // noSuchTable, noSuchColumn, indexExists (ime indeksa je jedinstveno globalno, preko svih
+    // tablica, bez obzira na velika i mala slova).
+    //
     // Jaka garancija: pri grešci shema ostaje nepromijenjena.
     IndexDef createIndex(std::string_view indexName, std::string_view table,
                          std::string_view column, IndexKind kind);
