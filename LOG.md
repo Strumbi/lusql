@@ -338,3 +338,16 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - Napomena: commit `d26dea5` ima tip `style`, koji nije na popisu tipova u `/commit-orkestrator` (fix, docs, build, refactor, test, chore).
 
 ---
+
+## 2026-12-05 — Formatiranje tests/unit clang-formatom (izvan koraka plana)
+
+**Što je napravljeno:**
+- Na grani `chore/formatiraj-tests-unit` pokrenut je `clang-format -i tests/unit/*.cpp`: promijenjene su 3 datoteke (`compare_test.cpp`, `error_test.cpp`, `smoke_test.cpp`), +6/−6 redaka, samo razmaci (usporedba bez whitespacea je identična).
+- Zatvara otvorenu točku iz unosa "Formatiranje koda clang-formatom (izvan koraka plana)" (5 odstupanja u `tests/unit/`).
+- Provjera: `clang-format --dry-run --Werror src/common/* include/lusql/* tests/unit/*.cpp` vraća exit 0, a `src/cli/main.cpp` zasebno također exit 0. Dakle su `src/common/`, `include/lusql/`, `tests/unit/` i `src/cli/main.cpp` usklađeni s `.clang-format`.
+
+**Testovi:** nije dodan nijedan test; ctest prolazi 57/57.
+
+**Otvoreno:** nema.
+
+---

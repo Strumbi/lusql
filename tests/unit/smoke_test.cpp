@@ -3,9 +3,9 @@
 #include "lusql/version.h"
 
 TEST(Smoke, VersionIsNotEmpty) {
-  EXPECT_FALSE(lusql::version().empty());
+    EXPECT_FALSE(lusql::version().empty());
 }
 
 TEST(Smoke, VersionMatchesProject) {
-  EXPECT_EQ(lusql::version(), "0.1.0");
+    EXPECT_EQ(lusql::version(), "0.1.0");
 }

@@ -19,7 +19,8 @@ void expectMsg(const LusqlError& e, ErrorKind kind, const std::string& msg) {
 
 TEST(Error, ParseMessage) {
     auto e = errors::parse({1, 1}, "unexpected identifier 'SELET'");
-    expectMsg(e, ErrorKind::Parse, "parse error at line 1, column 1: unexpected identifier 'SELET'");
+    expectMsg(e, ErrorKind::Parse,
+              "parse error at line 1, column 1: unexpected identifier 'SELET'");
     ASSERT_TRUE(e.pos().has_value());
     EXPECT_EQ(e.pos()->line, 1u);
     EXPECT_EQ(e.pos()->column, 1u);
@@ -50,8 +51,7 @@ TEST(Error, SemanticMessages) {
     expectMsg(errors::noSuchColumn("u.foo"), ErrorKind::UnknownColumn, "no such column: u.foo");
     expectMsg(errors::ambiguousColumn("name"), ErrorKind::AmbiguousColumn,
               "ambiguous column: name");
-    expectMsg(errors::tableExists("users"), ErrorKind::TableExists,
-              "table already exists: users");
+    expectMsg(errors::tableExists("users"), ErrorKind::TableExists, "table already exists: users");
     expectMsg(errors::duplicateColumn("a"), ErrorKind::DuplicateColumn, "duplicate column: a");
     expectMsg(errors::unknownType("FOO"), ErrorKind::UnknownType, "unknown type: FOO");
     expectMsg(errors::typeMismatch("INTEGER > TEXT"), ErrorKind::TypeMismatch,
