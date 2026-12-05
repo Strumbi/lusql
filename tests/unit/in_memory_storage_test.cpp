@@ -166,8 +166,9 @@ TEST_F(InMemoryStorageTest, RidStableAfterMiddleDelete) {
     for (int i = 0; i < 5; ++i)
         rids.push_back(s.insert(kT, intRow(i)));
     s.remove(kT, rids[2]);
-    for (int i : {0, 1, 3, 4})
+    for (int i : {0, 1, 3, 4}) {
         EXPECT_EQ(s.get(kT, rids[i]), intRow(i));
+    }
     auto items = drain(s, kT);
     ASSERT_EQ(items.size(), 4u);
     int k = 0;
@@ -474,8 +475,9 @@ TEST_F(InMemoryStorageTest, RidCrossesPageBoundary) {
     std::size_t n = 0;
     std::optional<RID> prev;
     while (auto item = it->next()) {
-        if (prev)
+        if (prev) {
             EXPECT_LT(*prev, item->first);
+        }
         prev = item->first;
         ++n;
     }
