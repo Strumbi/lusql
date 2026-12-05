@@ -549,3 +549,31 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - Faza 3 je ovim korakom kompletna.
 
 ---
+
+## 2026-12-05 — CI pipeline (izvan koraka plana)
+
+**Što je napravljeno:**
+- Novi `.github/workflows/ci.yml`: okidači su push na `main`, `pull_request` i `workflow_dispatch`; `concurrency` otkazuje starije runove iste grane/PR-a; `permissions: contents: read`.
+- Job `build`: matrica `linux-gcc` i `linux-clang` (`ubuntu-24.04`) te `macos-appleclang` (`macos-15`) × Debug i Release (6 jobova, `fail-fast: false`).
+  - Koraci: ispis verzija, configure, build, `ctest --test-dir build --output-on-failure` (kao u `CLAUDE.md`); ctest pokreće i `golden` i `catalog_deps`.
+  - Debug ima ASan/UBSan (zadano u CMakeu). `UBSAN_OPTIONS=halt_on_error=1` ruši test na prvoj UBSan grešci.
+  - LeakSanitizer je uključen na Linuxu (`detect_leaks=1`), a isključen na macOS-u (`detect_leaks=0`, Apple Silicon ga ne podržava).
+- Job `format`: `pip install clang-format==23.1.5` i `clang-format --dry-run --Werror` nad praćenim `.cpp`/`.h` datotekama u `src`, `include`, `tests` i `bench`.
+- Popravak: `tests/check_catalog_deps.cmake` dobio je `cmake_minimum_required(VERSION 3.20)`.
+- Formatirane su tri datoteke koje nisu prolazile provjeru: `src/catalog/catalog.h` (komentar), `tests/unit/catalog_serialize_test.cpp` i `tests/unit/ident_test.cpp`. Mijenjani su samo razmaci i prelamanje.
+
+**Ključne odluke i zašto:**
+- Runner image-i su pinani (`ubuntu-24.04`, `macos-15`), ne `-latest`: nova verzija kompajlera može donijeti upozorenja koja uz `-Werror` ruše build, pa je podizanje verzije svjesna promjena. Kompajleri su oni zadani na imageu; verzije se ispisuju u logu.
+- `clang-format` je pinan na 23.1.5, a lokalno je 23.1.7 (Homebrew). PyPI nema 23.1.7, a obje verzije daju identičan izlaz na trenutnom kodu. Ako se lokalni clang-format podigne na novu glavnu verziju, pin u CI-ju treba pratiti.
+- Bez cachea za FetchContent: zip je mali, pa je manje rizika nego s cacheom.
+- `cmake_minimum_required` u `check_catalog_deps.cmake`: u `cmake -P` načinu bez njega pod CMakeom 3.x politika CMP0057 je OLD i `if(... IN_LIST ...)` pada. Lokalni CMake 4.x to je skrivao, a Ubuntu 24.04 ima CMake 3.28. Pravilo: skripte za `cmake -P` moraju imati `cmake_minimum_required`.
+
+**Testovi:**
+- Nijedan novi test.
+- Lokalno 160/160: macOS AppleClang (Debug i Release), GCC na macOS-u te kontejner `ubuntu:24.04` s GCC 13 i Clang 18 (Debug i Release).
+
+**Otvoreno:**
+- Prvi run na GitHubu: rezultat će biti potvrđen na PR-u.
+- GCC 13 ima poznata lažna upozorenja `-Wdangling-reference` (uz `-Werror`); pratiti u budućem kodu.
+
+---
