@@ -72,6 +72,7 @@ add_library(lusql_core STATIC
   src/catalog/catalog.cpp
   src/catalog/catalog_io.cpp
   src/catalog/schema.cpp
+  src/storage/in_memory_storage.cpp
 )
 add_library(lusql::core ALIAS lusql_core)
 target_include_directories(lusql_core

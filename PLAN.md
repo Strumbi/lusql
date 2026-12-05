@@ -121,10 +121,10 @@ lusql/
    virtual std::unique_ptr<RowIterator> scan(TableId) = 0;   // next() -> optional<pair<RID,Row>>
    virtual void  createTable / dropTable / addColumn / createIndex ...;
    ```
-- [ ] 2. `InMemoryStorage`: tablica = `std::vector<Slot>`, `Slot { bool deleted; Row row; }`; RID = indeks slota (page=0).
-- [ ] 3. **Tombstone** brisanje — slot se nikad ne pomiče, scan preskače obrisane.
-- [ ] 4. `get()` na redu kraćem od sheme (nakon `ADD COLUMN`) dopunjuje `NULL`-ovima — red se ne prepisuje.
-- [ ] 5. Iterator radi lijeno (ne kopira cijelu tablicu).
+- [x] 2. `InMemoryStorage`: tablica = `std::vector<Slot>`, `Slot { bool deleted; Row row; }`; RID = indeks slota (page=0).
+- [x] 3. **Tombstone** brisanje — slot se nikad ne pomiče, scan preskače obrisane.
+- [x] 4. `get()` na redu kraćem od sheme (nakon `ADD COLUMN`) dopunjuje `NULL`-ovima — red se ne prepisuje.
+- [x] 5. Iterator radi lijeno (ne kopira cijelu tablicu).
 
 **Testovi:** insert/get/update/delete; RID stabilan nakon brisanja iz sredine (§13, §15); scan preskače tombstoneove; stari redovi nakon `ADD COLUMN` → NULL.
 

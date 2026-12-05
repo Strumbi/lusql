@@ -614,3 +614,35 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - Faza 11: `PersistentStorage` mora registrirati tablice iz učitanog Cataloga (`createTable` kao attach ili zaseban `openTable`).
 
 ---
+
+## 2026-12-05 — Faza 4, koraci 2–5: InMemoryStorage (tablice, tombstone, ADD COLUMN, iterator)
+
+**Što je napravljeno:**
+- Novi `src/storage/in_memory_storage.h/.cpp`; `.cpp` je dodan u popis `lusql_core` u root `CMakeLists.txt`, a `unit/in_memory_storage_test.cpp` u `lusql_tests`.
+- `InMemoryStorage final : StorageEngine`; stanje je `unordered_map<TableId, Table>`, `Table { generation, types, slots }`, `Slot { deleted, row }`. Javni `hasTable(TableId) const noexcept`; `nextGeneration_` počinje na 1 i dodjeljuje se u `createTable`.
+- 4.2: tablice, `insert`, `get`, `update`; RID po D7 (`page = i >> 16`, `slot = i & 0xFFFF`, kapacitet `kMaxSlots = 2^48`). Time je implementirano svjesno odstupanje od teksta PLAN.md 4.2 ("page=0") najavljeno u unosu za korak 1.
+- 4.3: `remove` postavlja `deleted = true` i čisti red (`row = Row{}`); slotovi se ne koriste ponovno, novi `insert` dobiva novi RID.
+- 4.4: `get` i `scan` vraćaju kopiju dopunjenu NULL-om do trenutne širine, spremljeni red se ne prepisuje (D5/D6); `insert` i `update` traže punu širinu.
+- 4.5: lijeni iterator.
+- Tijekom koraka clang-format je ispravljen nad `in_memory_storage.{h,cpp}` (samo formatiranje).
+
+**Ključne odluke i zašto (uz D1–D8 iz koraka 1):**
+- Iterator je privatna ugniježđena klasa `InMemoryStorage::Iterator` (deklarirana u headeru, definirana u .cpp) umjesto friend klase u anonimnom namespaceu: ima pristup privatnom stanju bez friend deklaracije. Svaki `next()` iznova traži tablicu i čita `slots.size()`, pa realokacija vectora ne stvara viseće reference.
+- Generacijski brojač: iterator pamti generaciju iz trenutka `scan()`. Ako tablica ne postoji ili joj se generacija razlikuje (drop, ili drop + `createTable` s istim id-om), `next()` baca `internal("storage: table N dropped during scan")`, bez UB-a i bez nastavka po novoj tablici. Nakon kraja `next()` trajno vraća `nullopt` i više ne provjerava tablicu (D8).
+- Kapacitet: `insert` baca `internal("storage: table N is full (rid capacity)")`; provjera je prije izmjene, a konverzije ne omotavaju tiho. U praksi netestabilno, pokriveno pregledom koda.
+- Poruke grešaka (sve `errors::internal`, prefiks `storage: `): `invalid table id 0`, `table id N already exists`, `table N has no columns`, `unknown table id N`, `row has X values, table N has Y columns`, `type mismatch at column i`, `table N is full (rid capacity)`, `rid (p,s) out of range in table N`, `rid (p,s) is deleted in table N`.
+- Redoslijed provjera: `update` — tablica, raspon RID-a, deleted, pa širina/tipovi; `insert` — tablica, širina/tipovi, kapacitet.
+
+**Testovi:**
+- `tests/unit/in_memory_storage_test.cpp`: 40 testova `TEST_F(InMemoryStorageTest, …)`. Suite se ne zove `InMemoryStorage` jer bi se fixture sudarala s klasom `lusql::InMemoryStorage`; filter je `-R InMemoryStorageTest`.
+- Grupe: osnovne operacije (4.2), tombstone i stabilan RID (4.3), ADD COLUMN (4.4), iterator (4.5, uključujući `InsertDuringScanNoDangling`, `DropDuringScanThrows`, `DropAndRecreateDuringScanThrows`), greške i jaka garancija, skala (`RidCrossesPageBoundary` s 65 537 redaka, `ManyRowsWithDeletes` s 20 000 redaka).
+- `ScanReadsLiveSlots` opisuje svojstvo InMemory izvedbe i nije normativan za `PersistentStorage`.
+- ctest 205/205 pod ASan/UBSan.
+
+**Otvoreno:**
+- Faza 5: `createIndex`/`dropIndexesOf`; `update` i `remove` moraju pročitati stari red prije izmjene radi ključa indeksa (`remove` sada čisti sadržaj reda).
+- Faza 9: executor pretvara INTEGER → DOUBLE prije storagea; atomarnost DDL-a Catalog + Storage.
+- Faza 11: registracija tablica iz Cataloga pri pokretanju.
+- Faza 4 je ovim kompletna.
+
+---
