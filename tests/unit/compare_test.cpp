@@ -36,7 +36,7 @@ void expectInternal(const Value& a, const Value& b) {
         }
     }
 }
-}  // namespace
+} // namespace
 
 TEST(Compare, NullEqualsNullIsUnknownForAllOps) {
     for (CmpOp op : kOps) {
