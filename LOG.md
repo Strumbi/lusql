@@ -196,3 +196,25 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - Sljedeće: korak 2.4. Dogovoreni redoslijed implementacije je 2.1, 2.2, 2.4, 2.5, 2.3, 2.6, jer `compare` (2.3) ovisi o `Tri` (2.4) i `LusqlError` (2.5).
 
 ---
+
+## 2026-12-05 — Faza 2, korak 4: Logika s tri vrijednosti (`Tri`)
+
+**Što je napravljeno:**
+- U `src/common/tri.h`: `enum class Tri : std::uint8_t { False, True, Unknown }` te `constexpr` inline funkcije `triAnd`, `triOr`, `triNot`, `toTri` i `isTrue`.
+- U `src/common/tri.cpp`: `triName` ("TRUE"/"FALSE"/"UNKNOWN") i `operator<<`; header ne uključuje `<ostream>` (samo `<iosfwd>`). Datoteka je dodana u popis `lusql_core` u root `CMakeLists.txt`, a `tests/unit/tri_test.cpp` u `lusql_tests` u `tests/CMakeLists.txt`.
+
+**Ključne odluke i zašto:**
+- `Tri` je interni tip (`src/common/`) i ne izlazi kroz javni `Result`.
+- AND i OR prema §2: AND je FALSE ako je ijedna strana FALSE, TRUE samo ako su obje TRUE, inače UNKNOWN. OR je TRUE ako je ijedna TRUE, FALSE samo ako su obje FALSE, inače UNKNOWN. NOT (TRUE↔FALSE, UNKNOWN ostaje UNKNOWN) je standardna SQL logika s tri vrijednosti; §2 ga ne definira.
+- Nema implicitne pretvorbe `Tri` → `bool` (test to provjerava s `static_assert(!std::is_convertible_v<Tri, bool>)`). WHERE i JOIN ON moraju eksplicitno pozvati `isTrue()`, koji je istinit samo za TRUE.
+- Logika ne ovisi o numeričkom redoslijedu enuma.
+- Implementirano prije koraka 2.3, jer `compare()` vraća `Tri`.
+
+**Testovi:**
+- `tests/unit/tri_test.cpp`, suite `Tri`, 9 testova (AndFullTable, OrFullTable, Commutativity, Not, DoubleNegation, IsTrueOnlyForTrue, ToTri, Names, StreamOperator) plus `static_assert` provjere `constexpr`-a.
+- ctest 26/26.
+
+**Otvoreno:**
+- Nema otvorenih pitanja. Sljedeće: korak 2.5 (`LusqlError`), zatim 2.3 i 2.6.
+
+---
