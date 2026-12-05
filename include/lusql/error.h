@@ -30,12 +30,13 @@ enum class ErrorKind : std::uint8_t {
     TypeMismatch,
     ValueCount,
     IndexExists,
+    Corrupt,
     Internal,
 };
 
 // Strojno ime vrste: "parse", "unsupported", "unknown_table", "unknown_column",
 // "ambiguous_column", "table_exists", "duplicate_column", "unknown_type",
-// "type_mismatch", "value_count", "index_exists", "internal".
+// "type_mismatch", "value_count", "index_exists", "corrupt", "internal".
 std::string_view errorKindName(ErrorKind k) noexcept;
 
 // Bazna iznimka enginea. what() je gotova poruka bez prefiksa "error: "
@@ -65,6 +66,14 @@ class SemanticError : public LusqlError {
     using LusqlError::LusqlError;
 };
 
+// "database corrupt: <detail>"; oštećeni ili neispravni podaci na disku
+// (catalog, stranice, journal). Nije kršenje invarijante enginea, nego loš ulaz,
+// pa nije InternalError. Detalj nosi prefiks izvora, npr. "catalog: bad magic".
+class CorruptError : public LusqlError {
+  public:
+    explicit CorruptError(std::string_view detail);
+};
+
 // "internal error: <detail>"; kršenje invarijante enginea.
 class InternalError : public LusqlError {
   public:
@@ -85,6 +94,7 @@ SemanticError unknownType(std::string_view name); // izvorni oblik kako je napis
 SemanticError typeMismatch(std::string_view detail);
 SemanticError indexExists(std::string_view name);
 SemanticError valueCount(std::size_t expected, std::size_t got);
+CorruptError corrupt(std::string_view detail);
 InternalError internal(std::string_view detail);
 
 } // namespace errors

@@ -351,3 +351,201 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 **Otvoreno:** nema.
 
 ---
+
+## 2026-12-05 — Faza 3, korak 1: Tipovi sheme (ColumnDef, IndexDef, TableSchema)
+
+**Što je napravljeno:**
+- Nove datoteke `src/catalog/schema.h`, `src/catalog/schema.cpp` i `src/catalog/name_key.h`; `schema.cpp` dodan u popis `lusql_core` u root `CMakeLists.txt`.
+- `TableId = std::uint32_t` i `kInvalidTableId = 0`. Odluka zapisana u komentaru u `src/catalog/schema.h`: id kreće od 1 i ne koristi se ponovno. Planirano za korak 3.2: dodjeljivanje id-ova radi `Catalog` (još ne postoji). Treba ih faza 4 (storage se adresira po `TableId`) i faza 11 (tablice se spremaju kao `<table_id>.tbl`).
+- `enum class IndexKind { Hash, BTree }` i `indexKindName()` koji vraća "HASH" / "BTREE" (iza `switch`a vraća "?" zbog upozorenja kompajlera).
+- `ColumnDef` (`name`, `type`), `IndexDef` (`name`, `table`, `column`, `kind`) i `TableSchema` (`id`, `name`, `columns`, `indexes`) su agregati s defaultnim `operator==`. `indexes` su po redoslijedu kreiranja.
+- `TableSchema::columnIndex(name)` vraća poziciju stupca ili `std::nullopt`.
+
+**Ključne odluke i zašto:**
+- Sve usporedbe imena idu kroz jednu funkciju `nameKey()` u `catalog/name_key.h`. Zasad je identitet. Planirano za korak 3.3 (PLAN.md 3.3): `nameKey()` postaje case-insensitive; vidi komentar u `src/catalog/name_key.h`. Tako se pravilo o velikim/malim slovima mijenja na jednom mjestu.
+- `columnIndex` je `noexcept`, a `nameKey` može baciti `bad_alloc`. Poziv je zato u `try/catch`, a kod greške alokacije vraća `nullopt`.
+- Plan za korak 3.2 (ne postoji još): `IndexDef::table` i `column` popunjavat će `Catalog` kanonskim imenima iz sheme.
+- Includeovi u `src/catalog` su samo standardni, `catalog/...` i `lusql/type.h` (korak 3.5 će to provjeravati).
+
+**Testovi:** `tests/unit/schema_test.cpp`, suite `Schema`, 7 testova: `IndexKindName`, `ColumnDefEquality`, `IndexDefEquality`, `ColumnIndexFindsPosition`, `ColumnIndexMissingIsNullopt`, `DefaultIdIsInvalid`, `TableSchemaEquality`. Namjerno nema testova o velikim/malim slovima do koraka 3.3. ctest 64/64.
+
+**Otvoreno:**
+- Korak 3.2 (plan): `Catalog` dodjeljuje `TableId` i popunjava `IndexDef::table`/`column`.
+- Korak 3.3: `nameKey()` postaje case-insensitive; tada se dodaju testovi o velikim/malim slovima.
+
+---
+
+## 2026-12-05 — Faza 3, korak 2: Catalog API
+
+**Što je napravljeno:**
+- Nove datoteke `src/catalog/catalog.h` i `src/catalog/catalog.cpp`; `catalog.cpp` dodan u popis `lusql_core` u root `CMakeLists.txt`, a `unit/catalog_test.cpp` u popis `lusql_tests` u `tests/CMakeLists.txt`.
+- Klasa `Catalog` ima metode:
+  - `createTable(name, columns)` vraća novi `TableId`.
+  - `dropTable(name)` vraća obrisanu `TableSchema` (s id-em i indeksima), pa pozivatelj zna što treba srušiti.
+  - `addColumn(table, column)` dodaje stupac na kraj i vraća njegovu poziciju.
+  - `createIndex(indexName, table, column, kind)` prvo provjerava tablicu, a zatim stupac. Vraća `IndexDef` s kanonskim imenima tablice i stupca iz sheme, a ime indeksa ostaje kako je predano.
+  - `dropIndexesOf(table)` uklanja sve indekse tablice i vraća ih.
+  - `getTable` (baca `noSuchTable`), `findTable` (`nullptr` ako nema), `hasTable`.
+  - `listTables()` vraća izvorna imena sortirana po `nameKey`, pa je izlaz deterministički. `tables()` vraća `TableSchema*` istim redoslijedom.
+  - `columnIndex(table, column)` baca `noSuchTable` za nepoznatu tablicu, a vraća `nullopt` za nepoznat stupac.
+  - Defaultni `operator==`.
+- Interno stanje je `std::map<std::string, TableSchema>` s ključem `nameKey(name)` i brojač `nextTableId_` koji kreće od 1.
+
+**Ključne odluke i zašto:**
+- Sve pretrage idu kroz `nameKey()` iz `catalog/name_key.h`, pa korak 3.3 mijenja samo taj header.
+- `nextTableId_` raste tek nakon uspješnog umetanja, a id se ne koristi ponovno nakon `dropTable` (testirano).
+- Mutatori daju jaku garanciju: prvo validacija, tek onda izmjena. Neuspjeli poziv ne mijenja catalog (testirano usporedbom s kopijom).
+- `getTable()` i `tables()` vraćaju reference/pokazivače koji vrijede do sljedećeg mutirajućeg poziva (komentar u `catalog.h`).
+- Greške: `errors::noSuchTable` ("no such table: x") i `errors::noSuchColumn` u `createIndex` (ime kako je napisano). `createTable` za prazno ime ili praznu listu stupaca te, privremeno, za već postojeću tablicu baca `errors::internal`. Planirano za korak 3.4 (PLAN.md 3.4): "Validacije: tablica već postoji, dupli stupac, nepoznat tip, ime indeksa već postoji."
+- `Catalog` nema `ifExists` parametar; `dropTable` za nepoznatu tablicu uvijek baca. Provjera postojanja moguća je preko `hasTable`/`findTable`.
+
+**Testovi:** `tests/unit/catalog_test.cpp`, suite `Catalog`, 18 testova: id-evi (rastući, bez ponovne uporabe nakon drop), `getTable`/`findTable`, `dropTable` (shema s indeksima, nepoznata tablica), `addColumn` (kraj, pozicija), `createIndex` (kanonski `IndexDef`, nepoznata tablica, nepoznat stupac), `dropIndexesOf`, `listTables` (sortirano, prazno), `columnIndex` te jedan test da neuspjeli pozivi ostavljaju catalog nepromijenjen. Namjerno nema testova velikih/malih slova (korak 3.3) ni duplikata (korak 3.4). ctest 82/82.
+
+**Otvoreno:**
+- Planirano za korak 3.3 (PLAN.md 3.3): "Imena tablica/stupaca: usporedba case-insensitive, ali čuva se izvorni oblik za ispis (odluku zapisati u `GRAMATIKA.md`)."
+- Planirano za korak 3.4 (PLAN.md 3.4): validacije duplikata i nepoznatog tipa.
+- Planirano za korak 3.5 (PLAN.md 3.5): "Catalog ne drži podatke; Catalog ne ovisi ni o čemu osim common/."
+- Planirano za korak 3.6 (PLAN.md 3.6): serijalizacija u binarni/tekstualni format.
+
+---
+
+## 2026-12-05 — Faza 3, korak 3: Case-insensitive imena
+
+**Što je napravljeno:**
+- Nove datoteke `src/common/ident.h` i `src/common/ident.cpp` (`ident.cpp` dodan u `lusql_core`):
+  - `constexpr asciiLower` (inline u headeru).
+  - `identKey(s)` vraća ime preslikano na mala slova.
+  - `identEquals(a, b)` je `noexcept`, ne alocira i ekvivalentan je `identKey(a) == identKey(b)`.
+- `src/common/type.cpp`: `parseType` koristi `identEquals` umjesto privatnog `equalsIgnoreCase`. Ponašanje je nepromijenjeno.
+- `src/catalog/name_key.h`: `nameKey()` sada vraća `identKey()`. `catalog.cpp` nije trebalo mijenjati, jer su sve pretrage već išle preko `nameKey`.
+- `src/catalog/schema.cpp`: `TableSchema::columnIndex` koristi `identEquals` (bez alokacije, uklonjen try/catch).
+- Izvorni oblik imena čuva se u shemi. `createIndex` upisuje kanonska imena tablice i stupca iz sheme. Poruke grešaka navode ime kako ga je pozivatelj napisao.
+
+**Ključne odluke i zašto:**
+- Pravilo je samo ASCII fold A–Z → a–z. Bajtovi ≥ 0x80 uspoređuju se doslovno (`Č` ≠ `č`).
+- Bez `std::tolower` i locale-a, pa nema UB-a za negativne `char`.
+- Pravilo je u `common/`, jer će ga trebati catalog, parser (ključne riječi, faza 6) i analyzer, a parser ne smije ovisiti o catalogu.
+- Jedno pravilo vrijedi i za imena tipova i za identifikatore.
+- Odluka je zapisana u `docs/GRAMATIKA.md` (podsekcija "Identifikatori").
+
+**Testovi:**
+- `tests/unit/ident_test.cpp`, suite `Ident`, 8 testova: `LowerAsciiOnly`, `EqualsIgnoresCase`, `NonAsciiComparedExactly`, `DifferentLengthNotEqual`, `NegativeCharUnchanged`, `KeyPreservesLengthAndNonLetters`, `EqualsMatchesKey`, `Constexpr`.
+- `tests/unit/catalog_test.cpp`, 8 novih testova: `GetTableCaseInsensitive`, `PreservesOriginalSpelling`, `ColumnIndexCaseInsensitive`, `ListTablesSortedCaseInsensitive`, `CreateIndexStoresCanonicalNames`, `MutatorsCaseInsensitive`, `ErrorMessageUsesSpellingAsWritten`, `NonAsciiNamesDistinct`.
+- `tests/unit/schema_test.cpp`: `Schema.ColumnIndexCaseInsensitive`.
+- ctest 99/99.
+
+**Otvoreno:**
+- Planirano za korak 3.4 (PLAN.md 3.4): validacije duplikata (tablica već postoji, dupli stupac, ime indeksa već postoji).
+- `src/catalog/schema.cpp` još uključuje `catalog/name_key.h`, iako `nameKey` koristi samo u komentaru. Čišćenje je planirano u koraku 3.5.
+
+---
+
+## 2026-12-05 — Faza 3, korak 4: Validacije
+
+**Što je napravljeno:**
+- `src/catalog/schema.{h,cpp}`: nova funkcija `requireType(std::string_view)`. Poziva `parseType`, a na `nullopt` baca `errors::unknownType(spelling)` s izvornim pisanjem tipa.
+- `Catalog::createTable`:
+  - prazno ime ili prazna lista stupaca daje internal grešku;
+  - postojeća tablica daje grešku `tableExists(name)`;
+  - duplikat stupca daje `duplicateColumn` s drugim pojavljivanjem onako kako je napisano (usporedba je case-insensitive).
+  - Time je zamijenjena privremena greška "already registered" iz koraka 3.2.
+- `Catalog::addColumn`: prvo `noSuchTable`, zatim `duplicateColumn`.
+- `Catalog::createIndex`: redoslijed provjera je tablica, stupac, pa ime indeksa. Ime indeksa je globalno jedinstveno i case-insensitive (`indexExists`).
+- Komentari u `src/catalog/catalog.h` opisuju redoslijed bacanja grešaka.
+- Iz `src/catalog/schema.cpp` uklonjen je nekorišteni include `catalog/name_key.h` (zatvara otvorenu točku iz koraka 3.3).
+
+**Ključne odluke i zašto:**
+- `requireType` postoji jer je Catalog API tipiziran (`Type`), pa nepoznat tip ne može doći do Cataloga. Plan: helper koristi sloj koji veže CREATE TABLE/ADD COLUMN (analyzer, faza 8). `parseType` sam ne baca (odluka iz koraka 2.1).
+- Tablice i indeksi imaju odvojene prostore imena (ime indeksa smije biti jednako imenu tablice).
+- Više indeksa s različitim imenima na istom stupcu je dozvoljeno.
+- Ime indeksa ponovno je slobodno nakon `dropIndexesOf` ili `dropTable`.
+- Sve provjere izvode se prije bilo kakve izmjene (jaka garancija), pa neuspjeli `createTable` ne troši `TableId`.
+- Nema zasebnih `validate*` helpera; provjere su u samim mutatorima.
+
+**Testovi:** nova `tests/unit/catalog_validation_test.cpp` (dodana u `tests/CMakeLists.txt`), suite `CatalogValidation`, 18 testova: `CreateExistingTableThrows`, `CreateExistingTableDifferentCaseThrows`, `DuplicateColumnInCreateThrows`, `DuplicateColumnDifferentCaseThrows`, `TableExistsTakesPrecedenceOverDuplicateColumn`, `AddDuplicateColumnThrows`, `AddDuplicateColumnDifferentCaseThrows`, `AddColumnUnknownTableTakesPrecedence`, `RequireTypeAcceptsAllSpellings`, `RequireTypeUnknownThrows`, `IndexNameGloballyUnique`, `IndexNameCaseInsensitive`, `IndexNameMayEqualTableName`, `TwoIndexesSameColumnAllowed`, `IndexCheckOrder`, `IndexNameFreeAfterDrop`, `FailedCallLeavesCatalogUnchanged`, `NextIdUnchangedAfterFailedCreate`. ctest 117/117.
+
+**Otvoreno:**
+- Plan: DDL atomarnost na razini naredbe (§4) testirat će se kad postoji Engine.
+- Planirano za korak 3.5 (PLAN.md 3.5): "Catalog ne drži podatke; Catalog ne ovisi ni o čemu osim common/."
+- Planirano za korak 3.6 (PLAN.md 3.6): serijalizacija; deserijalizacija mora primijeniti iste invarijante kao mutatori.
+
+---
+
+## 2026-12-05 — Faza 3, korak 5: Catalog bez podataka, ovisi samo o common/
+
+**Što je napravljeno:**
+- Na vrh `src/catalog/catalog.h` dodan komentar s ugovorom modula:
+  - Catalog drži samo metapodatke (imena, stupci i tipovi, definicije indeksa, `TableId`), nikad retke ni vrijednosti;
+  - ovisi samo o `common/` (`lusql/type.h`, `lusql/error.h`, `common/ident.h`);
+  - storage, indeksi i pipeline ovise o Catalogu, nikad obrnuto (§1);
+  - Catalog je vrijednosni tip (copy/move po defaultu).
+- Pregledani su includeovi u `src/catalog/`; već su bili u skladu s ugovorom, ništa nije uklonjeno:
+  - `catalog.h`: `catalog/schema.h` i standardni headeri;
+  - `catalog.cpp`: `catalog/catalog.h`, `catalog/name_key.h`, `common/ident.h`, `lusql/error.h`;
+  - `name_key.h`: `common/ident.h`;
+  - `schema.h`: `lusql/type.h`;
+  - `schema.cpp`: `catalog/schema.h`, `common/ident.h`, `lusql/error.h`.
+- Nova CMake skripta `tests/check_catalog_deps.cmake`, registrirana u `tests/CMakeLists.txt` kao ctest test `catalog_deps`. Za svaki `#include` u `src/catalog/*.h` i `*.cpp` dopušta samo standardne headere (`<...>`), `"catalog/..."`, `"common/ident.h"`, `"lusql/type.h"` i `"lusql/error.h"`. Inače prekida s `FATAL_ERROR` uz ime datoteke i includea.
+
+**Ključne odluke i zašto:**
+- Skripta koristi `file(GLOB)` namjerno: to je testna skripta, a ne popis izvora za build, pa se i nova datoteka u catalogu provjerava automatski. Pravilo "bez globa" iz CLAUDE.md odnosi se na popis izvora.
+- Tumačenje: `lusql/type.h` i `lusql/error.h` su javni headeri, ali su im implementacije u `src/common/` (`type.cpp`, `error.cpp`), pa se računaju kao `common/`.
+- Provjera ovisnosti je test u ctestu, a ne samo komentar, pa povreda ugovora ruši build pipeline testova.
+- Negativni test proveden je ručno na kopiji izvan repozitorija: dodani `lusql/value.h` i `common/rid.h` daju exit 1. Nije automatiziran.
+
+**Testovi:**
+- Novi ctest test `catalog_deps` (CMake skripta, provjera includea).
+- Novi `Catalog.IsValueType` u `tests/unit/catalog_test.cpp`: `static_assert` za copy konstrukciju i dodjelu te nothrow move konstrukciju i dodjelu, plus runtime provjera da je kopija neovisna o originalu (mutacija kopije ne mijenja original).
+- ctest 119/119 (uključuje `golden` i `catalog_deps`).
+
+**Otvoreno:**
+- Plan: korak 3.6 (PLAN.md): serijalizacija; deserijalizacija mora primijeniti iste invarijante kao mutatori.
+- Negativni slučaj skripte `catalog_deps` nije automatiziran.
+
+---
+
+## 2026-12-05 — Faza 3, korak 6: Serijalizacija Cataloga
+
+**Što je napravljeno:**
+- Nova vrsta greške `ErrorKind::Corrupt` (ime "corrupt", između `IndexExists` i `Internal`), klasa `CorruptError : LusqlError` i `errors::corrupt(detail)` s porukom `database corrupt: <detail>`. Detalj nosi prefiks izvora (`catalog: ...`).
+- Ispravljen `Error.KindNamesDistinctAndNonEmpty`: brojao je 12 vrsta, a sada se veže na `ErrorKind::Internal` kao zadnju vrstu.
+- `Catalog::serialize() const -> std::vector<std::uint8_t>` i `static Catalog::deserialize(std::span<const std::uint8_t>)` u novom `src/catalog/catalog_io.cpp`.
+- Novi `src/catalog/codec.h`: `fnv1a64`, `Writer` i `Reader` (Reader nikad ne čita preko kraja, a duljina stringa provjerava se prije alokacije).
+- Format v1 (binarni, little-endian, bajt po bajt, bez `memcpy` struktura):
+  - magic "LUSQLCAT", `u16` verzija 1, `u32` nextTableId, `u32` tableCount;
+  - tablice u poretku ključa (kao `listTables`): id, ime, stupci {ime, tag tipa}, indeksi {ime, stupac, vrsta}; ime tablice indeksa se ne sprema (vlasnik je tablica);
+  - `u64` FNV-1a-64 nad svim prethodnim bajtovima;
+  - stringovi s `u32` prefiksom duljine, bez escapiranja;
+  - tagovi su eksplicitni: tip 0=Integer 1=Text 2=Boolean 3=Double, vrsta indeksa 0=Hash 1=BTree.
+- Indeksi se spremaju samo kao definicije.
+- Popravak tijekom koraka: mutatori `createTable`, `addColumn` i `createIndex` sada odbijaju prazna imena stupaca/indeksa s `errors::internal` prije izmjene. Prije je `deserialize` odbijao catalog koji je javni API dopuštao. Redoslijed provjera (komentari u `catalog.h`):
+  - `createTable`: internal (prazno ime tablice, prazna lista stupaca ili prazno ime stupca), tableExists, duplicateColumn;
+  - `addColumn`: internal (prazno ime stupca), noSuchTable, duplicateColumn;
+  - `createIndex`: internal (prazno ime indeksa) pa ostale provjere, kako je navedeno u `catalog.h`.
+
+**Ključne odluke i zašto:**
+- Zasebna klasa `CorruptError`: oštećena datoteka nije semantička greška upita ni kršenje invarijante (`Internal`). Plan: faza 11 hvata korupciju po tipu.
+- Binarni format: prefiks duljine uklanja potrebu za escapiranjem, a checksum otkriva slučajno oštećenje (nije kriptografska zaštita). Plan: datoteka `catalog.bin` u fazi 11.
+- `deserialize` gradi lokalni Catalog i vraća ga tek nakon svih provjera (sve-ili-ništa). Svaka greška je `CorruptError`. Provjere:
+  - duljina, magic, verzija, checksum;
+  - brojači tablica, stupaca i indeksa naspram preostalih bajtova, prije alokacije;
+  - nepoznati tagovi tipa i vrste indeksa;
+  - prekinut zapis;
+  - semantičke invarijante: `nextTableId` nije 0; prazno ime tablice; tablica bez stupaca; id tablice 0, `>= nextTableId` ili dupliciran; duplicirana tablica (bez obzira na velika/mala slova); prazno ili duplicirano ime stupca; prazno ime indeksa; indeks na nepostojećem stupcu; duplicirano ime indeksa (globalno);
+  - višak bajtova nakon payloada.
+- Id-ovi i `nextTableId` čitaju se točno iz datoteke (`deserialize` puni privatna polja direktno), pa se `TableId` ne koristi ponovno ni nakon DROP-a i ponovnog učitavanja.
+- Pravilo: svaki catalog koji javni API dopusti mora proći round-trip.
+- Validacija u `deserialize` napisana je zasebno (ne dijeli kod s mutatorima), ali koristi iste primitive (`nameKey`, `identEquals`, `columnIndex`). Ekvivalentnost pokriva test `AnyApiBuiltCatalogRoundTrips`.
+- Nema ograničenja duljine imena osim veličine buffera; zasad nije potrebno.
+
+**Testovi:**
+- `CatalogSerialize`: 35 testova u `tests/unit/catalog_serialize_test.cpp`.
+- `Error`: +4 (`CorruptKindName`, `CorruptMessage`, `CorruptEmptyDetail`, `CorruptHierarchy`).
+- `CatalogValidation`: +2 (`EmptyNamesRejected`, `EmptyNameCheckedFirst`).
+- ctest 160/160 pod ASan/UBSan.
+
+**Otvoreno:**
+- Plan (faza 11): pisanje datoteke (tmp → fsync → rename) i učitavanje pri pokretanju. `serialize`/`deserialize` rade samo nad bajtovima.
+- Faza 3 je ovim korakom kompletna.
+
+---

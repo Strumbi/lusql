@@ -20,6 +20,17 @@ _Popunjava se u fazi 6 (parser-subagent)._
 
 _Popunjava se u fazi 6 (parser-subagent)._
 
+### Identifikatori
+
+- Imena tablica, stupaca i indeksa uspoređuju se bez obzira na velika i mala slova: `Users`, `USERS` i `users` isto su ime.
+- Pravilo je samo ASCII: slova A–Z izjednačuju se s a–z. Svi ostali bajtovi (uključujući UTF-8, npr. `Č` i `č`) uspoređuju se doslovno, pa `Č` i `č` nisu isto ime. Nema locale-a ni kolacije.
+- Izvorni oblik imena predan Catalogu (`createTable`, `addColumn`, `createIndex`) se čuva i vraća pri ispisu (npr. `Catalog::listTables`).
+- Plan: isto vrijedi za DDL naredbe (faza 7) i zaglavlja rezultata.
+- Poruke o greškama navode ime onako kako ga je korisnik napisao u naredbi (npr. `no such table: USERS`).
+- Imena tipova (`INTEGER`, `BIGINT`, `TEXT`, `VARCHAR`, `BOOLEAN`, `DOUBLE`) uspoređuju se po istom pravilu.
+- Plan: ključne riječi (faza 6) koristit će isto pravilo.
+- Implementacija: `src/common/ident.h` (`identKey`, `identEquals`).
+
 ---
 
 ## Gramatika (EBNF)

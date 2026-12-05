@@ -50,6 +50,8 @@ std::string_view errorKindName(ErrorKind k) noexcept {
         return "value_count";
     case ErrorKind::IndexExists:
         return "index_exists";
+    case ErrorKind::Corrupt:
+        return "corrupt";
     case ErrorKind::Internal:
         return "internal";
     }
@@ -61,6 +63,9 @@ LusqlError::LusqlError(ErrorKind k, std::string message, std::optional<SourcePos
 
 ParseError::ParseError(SourcePos pos, std::string_view detail)
     : LusqlError(ErrorKind::Parse, parseMessage(pos, detail), pos) {}
+
+CorruptError::CorruptError(std::string_view detail)
+    : LusqlError(ErrorKind::Corrupt, withPrefix("database corrupt: ", detail)) {}
 
 InternalError::InternalError(std::string_view detail)
     : LusqlError(ErrorKind::Internal, withPrefix("internal error: ", detail)) {}
@@ -113,6 +118,10 @@ SemanticError valueCount(std::size_t expected, std::size_t got) {
     msg += ", got ";
     msg += std::to_string(got);
     return SemanticError(ErrorKind::ValueCount, std::move(msg));
+}
+
+CorruptError corrupt(std::string_view detail) {
+    return CorruptError(detail);
 }
 
 InternalError internal(std::string_view detail) {
