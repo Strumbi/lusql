@@ -103,7 +103,7 @@ lusql/
 - [x] 2. `Catalog` API: `createTable`, `dropTable`, `addColumn` (samo na kraj), `createIndex`, `dropIndexesOf`, `getTable`, `listTables`, `columnIndex(table, name) -> optional<size_t>`.
 - [x] 3. Imena tablica/stupaca: usporedba case-insensitive, ali čuva se izvorni oblik za ispis (odluku zapisati u `GRAMATIKA.md`).
 - [x] 4. Validacije: tablica već postoji, dupli stupac, nepoznat tip, ime indeksa već postoji.
-- [ ] 5. Catalog **ne drži podatke**; `Catalog` ne ovisi ni o čemu osim `common/`.
+- [x] 5. Catalog **ne drži podatke**; `Catalog` ne ovisi ni o čemu osim `common/`.
 - [ ] 6. Serijalizacija u binarni/tekstualni format (`serialize()/deserialize()`) — koristit će se u fazi 11, ali se piše i testira već sada.
 
 **Testovi (preko API-ja, bez parsera — §15):** create/drop/alter; greške za duplikate; round-trip serijalizacije.

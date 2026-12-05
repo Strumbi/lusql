@@ -41,3 +41,8 @@ add_custom_target(golden
 add_custom_target(golden-update
   COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR} --update-golden
   DEPENDS lusql USES_TERMINAL)
+
+# Korak 3.5: catalog smije ovisiti samo o common/ (type, error, ident).
+add_test(NAME catalog_deps
+  COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/catalog
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_catalog_deps.cmake)

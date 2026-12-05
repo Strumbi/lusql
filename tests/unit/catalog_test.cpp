@@ -6,6 +6,7 @@
 
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace lusql {
@@ -276,6 +277,29 @@ TEST(Catalog, NonAsciiNamesDistinct) {
     EXPECT_EQ(c.listTables().size(), 2u);
     EXPECT_TRUE(c.hasTable("\xC4\x8C"));
     EXPECT_TRUE(c.hasTable("\xC4\x8D"));
+}
+
+TEST(Catalog, IsValueType) {
+    static_assert(std::is_copy_constructible_v<Catalog>);
+    static_assert(std::is_copy_assignable_v<Catalog>);
+    static_assert(std::is_nothrow_move_constructible_v<Catalog>);
+    static_assert(std::is_nothrow_move_assignable_v<Catalog>);
+
+    Catalog original;
+    original.createTable("users", cols());
+    Catalog copy = original;
+    EXPECT_EQ(copy, original);
+
+    copy.createTable("extra", cols());
+    EXPECT_TRUE(copy.hasTable("extra"));
+    EXPECT_FALSE(original.hasTable("extra"));
+    EXPECT_NE(copy, original);
+
+    Catalog assigned;
+    assigned = original;
+    EXPECT_EQ(assigned, original);
+    assigned.createTable("more", cols());
+    EXPECT_FALSE(original.hasTable("more"));
 }
 
 } // namespace

@@ -1,3 +1,9 @@
+// Ugovor modula catalog (zahtjevi §1):
+// - Catalog drži samo metapodatke: imena, stupce i tipove, definicije indeksa i TableId.
+//   Nikad ne drži retke ni vrijednosti (Value, Row, RID).
+// - Ovisi samo o common/: lusql/type.h, lusql/error.h i common/ident.h.
+// - Storage, indeksi i pipeline ovise o Catalogu, nikad obrnuto.
+// - Catalog je vrijednosni tip (copy/move po defaultu).
 #pragma once
 
 #include "catalog/schema.h"

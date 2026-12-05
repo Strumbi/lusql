@@ -470,3 +470,36 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - Planirano za korak 3.6 (PLAN.md 3.6): serijalizacija; deserijalizacija mora primijeniti iste invarijante kao mutatori.
 
 ---
+
+## 2026-12-05 — Faza 3, korak 5: Catalog bez podataka, ovisi samo o common/
+
+**Što je napravljeno:**
+- Na vrh `src/catalog/catalog.h` dodan komentar s ugovorom modula:
+  - Catalog drži samo metapodatke (imena, stupci i tipovi, definicije indeksa, `TableId`), nikad retke ni vrijednosti;
+  - ovisi samo o `common/` (`lusql/type.h`, `lusql/error.h`, `common/ident.h`);
+  - storage, indeksi i pipeline ovise o Catalogu, nikad obrnuto (§1);
+  - Catalog je vrijednosni tip (copy/move po defaultu).
+- Pregledani su includeovi u `src/catalog/`; već su bili u skladu s ugovorom, ništa nije uklonjeno:
+  - `catalog.h`: `catalog/schema.h` i standardni headeri;
+  - `catalog.cpp`: `catalog/catalog.h`, `catalog/name_key.h`, `common/ident.h`, `lusql/error.h`;
+  - `name_key.h`: `common/ident.h`;
+  - `schema.h`: `lusql/type.h`;
+  - `schema.cpp`: `catalog/schema.h`, `common/ident.h`, `lusql/error.h`.
+- Nova CMake skripta `tests/check_catalog_deps.cmake`, registrirana u `tests/CMakeLists.txt` kao ctest test `catalog_deps`. Za svaki `#include` u `src/catalog/*.h` i `*.cpp` dopušta samo standardne headere (`<...>`), `"catalog/..."`, `"common/ident.h"`, `"lusql/type.h"` i `"lusql/error.h"`. Inače prekida s `FATAL_ERROR` uz ime datoteke i includea.
+
+**Ključne odluke i zašto:**
+- Skripta koristi `file(GLOB)` namjerno: to je testna skripta, a ne popis izvora za build, pa se i nova datoteka u catalogu provjerava automatski. Pravilo "bez globa" iz CLAUDE.md odnosi se na popis izvora.
+- Tumačenje: `lusql/type.h` i `lusql/error.h` su javni headeri, ali su im implementacije u `src/common/` (`type.cpp`, `error.cpp`), pa se računaju kao `common/`.
+- Provjera ovisnosti je test u ctestu, a ne samo komentar, pa povreda ugovora ruši build pipeline testova.
+- Negativni test proveden je ručno na kopiji izvan repozitorija: dodani `lusql/value.h` i `common/rid.h` daju exit 1. Nije automatiziran.
+
+**Testovi:**
+- Novi ctest test `catalog_deps` (CMake skripta, provjera includea).
+- Novi `Catalog.IsValueType` u `tests/unit/catalog_test.cpp`: `static_assert` za copy konstrukciju i dodjelu te nothrow move konstrukciju i dodjelu, plus runtime provjera da je kopija neovisna o originalu (mutacija kopije ne mijenja original).
+- ctest 119/119 (uključuje `golden` i `catalog_deps`).
+
+**Otvoreno:**
+- Plan: korak 3.6 (PLAN.md): serijalizacija; deserijalizacija mora primijeniti iste invarijante kao mutatori.
+- Negativni slučaj skripte `catalog_deps` nije automatiziran.
+
+---
