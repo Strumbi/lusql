@@ -13,6 +13,7 @@ FetchContent_MakeAvailable(googletest)
 add_executable(lusql_tests
   unit/compare_test.cpp
   unit/error_test.cpp
+  unit/rid_test.cpp
   unit/smoke_test.cpp
   unit/tri_test.cpp
   unit/type_test.cpp

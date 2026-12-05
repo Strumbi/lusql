@@ -293,3 +293,28 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - Sljedeće: korak 2.6 (`Row` i RID).
 
 ---
+
+## 2026-12-05 — Faza 2, korak 6: Row i RID
+
+**Što je napravljeno:**
+- Header-only `src/common/rid.h`: `struct RID { std::uint32_t page = 0; std::uint16_t slot = 0; }` s defaultanim `operator==` i `operator<=>` (leksikografski: prvo `page`, zatim `slot`; constexpr).
+- Specijalizacija `std::hash<lusql::RID>` u `namespace std`, koja hashira `(std::uint64_t{page} << 16) | slot`.
+- `Row = std::vector<Value>` već postoji u `include/lusql/value.h` (korak 2.2) i nije dupliciran.
+- Nema novog `.cpp`, pa popis `lusql_core` nije mijenjan.
+
+**Ključne odluke i zašto:**
+- RID je interni tip (`src/common/`), a ne javni API.
+- Ključ hasha je injektivan: `page` i `slot` zajedno imaju 48 bita, pa različiti RID-ovi nikad ne daju isti ulaz u hash.
+- Defaultane usporedbe daju poredak po (`page`, `slot`).
+
+**Testovi:**
+- `tests/unit/rid_test.cpp`, suite `RID`, 6 testova + 3 `static_assert` za constexpr usporedbe (`==`, `!=`, `<`). ctest 57/57.
+- Napomena: argumenti poput `RID{1, 2}` u `EXPECT_TRUE` trebaju dodatne zagrade zbog zareza u makrou.
+- Stavke "Testovi" faze 2 iz PLAN.md pokrivene su postojećim testovima: AND/OR s Unknown (`Tri.AndFullTable`, `Tri.OrFullTable`, `Tri.Commutativity`), `NULL = NULL` → Unknown (`Compare.NullEqualsNullIsUnknownForAllOps`), 1000 vs 127 (`Compare.Integer1000Vs127`), stringovi leksikografski (`Compare.TextLexicographic`).
+
+**Otvoreno:**
+- Rizik za fazu 4: PLAN.md 4.2 kaže "RID = indeks slota (page=0)"; uz `uint16_t slot` to ograničava `InMemoryStorage` na 65 536 redaka. Prijedlog za storage-agenta (nije odluka): redak s indeksom `i` dobiva `page = i >> 16`, `slot = i & 0xFFFF`, što daje 2^48 adresa, a poredak RID-ova ostaje jednak redoslijedu umetanja.
+- `clang-format` i dalje nije instaliran, pa stil u `src/common/` nije ujednačen.
+- Faza 2 je ovim korakom kompletna.
+
+---
