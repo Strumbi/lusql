@@ -374,3 +374,37 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - Korak 3.3: `nameKey()` postaje case-insensitive; tada se dodaju testovi o velikim/malim slovima.
 
 ---
+
+## 2026-12-05 — Faza 3, korak 2: Catalog API
+
+**Što je napravljeno:**
+- Nove datoteke `src/catalog/catalog.h` i `src/catalog/catalog.cpp`; `catalog.cpp` dodan u popis `lusql_core` u root `CMakeLists.txt`, a `unit/catalog_test.cpp` u popis `lusql_tests` u `tests/CMakeLists.txt`.
+- Klasa `Catalog` ima metode:
+  - `createTable(name, columns)` vraća novi `TableId`.
+  - `dropTable(name)` vraća obrisanu `TableSchema` (s id-em i indeksima), pa pozivatelj zna što treba srušiti.
+  - `addColumn(table, column)` dodaje stupac na kraj i vraća njegovu poziciju.
+  - `createIndex(indexName, table, column, kind)` prvo provjerava tablicu, a zatim stupac. Vraća `IndexDef` s kanonskim imenima tablice i stupca iz sheme, a ime indeksa ostaje kako je predano.
+  - `dropIndexesOf(table)` uklanja sve indekse tablice i vraća ih.
+  - `getTable` (baca `noSuchTable`), `findTable` (`nullptr` ako nema), `hasTable`.
+  - `listTables()` vraća izvorna imena sortirana po `nameKey`, pa je izlaz deterministički. `tables()` vraća `TableSchema*` istim redoslijedom.
+  - `columnIndex(table, column)` baca `noSuchTable` za nepoznatu tablicu, a vraća `nullopt` za nepoznat stupac.
+  - Defaultni `operator==`.
+- Interno stanje je `std::map<std::string, TableSchema>` s ključem `nameKey(name)` i brojač `nextTableId_` koji kreće od 1.
+
+**Ključne odluke i zašto:**
+- Sve pretrage idu kroz `nameKey()` iz `catalog/name_key.h`, pa korak 3.3 mijenja samo taj header.
+- `nextTableId_` raste tek nakon uspješnog umetanja, a id se ne koristi ponovno nakon `dropTable` (testirano).
+- Mutatori daju jaku garanciju: prvo validacija, tek onda izmjena. Neuspjeli poziv ne mijenja catalog (testirano usporedbom s kopijom).
+- `getTable()` i `tables()` vraćaju reference/pokazivače koji vrijede do sljedećeg mutirajućeg poziva (komentar u `catalog.h`).
+- Greške: `errors::noSuchTable` ("no such table: x") i `errors::noSuchColumn` u `createIndex` (ime kako je napisano). `createTable` za prazno ime ili praznu listu stupaca te, privremeno, za već postojeću tablicu baca `errors::internal`. Planirano za korak 3.4 (PLAN.md 3.4): "Validacije: tablica već postoji, dupli stupac, nepoznat tip, ime indeksa već postoji."
+- `Catalog` nema `ifExists` parametar; `dropTable` za nepoznatu tablicu uvijek baca. Provjera postojanja moguća je preko `hasTable`/`findTable`.
+
+**Testovi:** `tests/unit/catalog_test.cpp`, suite `Catalog`, 18 testova: id-evi (rastući, bez ponovne uporabe nakon drop), `getTable`/`findTable`, `dropTable` (shema s indeksima, nepoznata tablica), `addColumn` (kraj, pozicija), `createIndex` (kanonski `IndexDef`, nepoznata tablica, nepoznat stupac), `dropIndexesOf`, `listTables` (sortirano, prazno), `columnIndex` te jedan test da neuspjeli pozivi ostavljaju catalog nepromijenjen. Namjerno nema testova velikih/malih slova (korak 3.3) ni duplikata (korak 3.4). ctest 82/82.
+
+**Otvoreno:**
+- Planirano za korak 3.3 (PLAN.md 3.3): "Imena tablica/stupaca: usporedba case-insensitive, ali čuva se izvorni oblik za ispis (odluku zapisati u `GRAMATIKA.md`)."
+- Planirano za korak 3.4 (PLAN.md 3.4): validacije duplikata i nepoznatog tipa.
+- Planirano za korak 3.5 (PLAN.md 3.5): "Catalog ne drži podatke; Catalog ne ovisi ni o čemu osim common/."
+- Planirano za korak 3.6 (PLAN.md 3.6): serijalizacija u binarni/tekstualni format.
+
+---

@@ -68,6 +68,7 @@ add_library(lusql_core STATIC
   src/common/tri.cpp
   src/common/compare.cpp
   src/common/error.cpp
+  src/catalog/catalog.cpp
   src/catalog/schema.cpp
 )
 add_library(lusql::core ALIAS lusql_core)
