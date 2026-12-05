@@ -262,3 +262,34 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - Sljedeće: korak 2.3 (`compare`), zatim 2.6.
 
 ---
+
+## 2026-12-05 — Faza 2, korak 3: Jedna funkcija usporedbe (`compare`)
+
+**Što je napravljeno:**
+- Interni header `src/common/compare.h` i `src/common/compare.cpp` (dodani u `lusql_core` u root `CMakeLists.txt`):
+  - `enum class CmpOp : std::uint8_t { Eq, Ne, Lt, Le, Gt, Ge }`
+  - `Tri compare(const Value&, CmpOp, const Value&)`: jedina usporedba vrijednosti u engineu
+  - `bool comparable(Type, Type) noexcept`: istinito samo za jednake tipove
+  - `cmpOpSymbol(CmpOp)`: `=`, `<>`, `<`, `<=`, `>`, `>=`
+  - `flip(CmpOp)`: Lt↔Gt, Le↔Ge, Eq i Ne ostaju
+- Algoritam `compare`:
+  1. Ako je ijedna strana NULL → UNKNOWN. Provjerava se prije tipova, pa NULL nikad ne baca.
+  2. Nekompatibilni tipovi → `errors::internal`, poruka `internal error: cannot compare INTEGER with TEXT`.
+  3. Svi tipovi se svode na `std::partial_ordering`: INTEGER `<=>` nad int64 (1000 > 127, §13), TEXT `std::string::compare` bajtno i case-sensitive (`"Z" < "a"`, `"10" < "9"`, bez kolacije), BOOLEAN FALSE < TRUE, DOUBLE `<=>`.
+  4. Unordered (NaN): `<>` je TRUE, ostali operatori FALSE.
+
+**Ključne odluke i zašto:**
+- INTEGER↔DOUBLE se u fazi 2 ne uspoređuje (odluka korisnika): nema DOUBLE literala ni aritmetike, a točna usporedba int64↔double iznad 2^53 nije trivijalna. Kasnije se dodaje samo u `comparable()` i `compare()`.
+- Nekompatibilni tipovi su interna greška, jer ih analyzer (faza 8) mora odbiti ranije kroz isti `comparable()`: jedan izvor pravila.
+- `flip` služi planneru (faza 9) za normalizaciju `lit op col` u `col flip(op) lit`.
+- Grep po `src/` i `include/` potvrdio je da nema druge SQL usporedbe vrijednosti; `operator==` varijante je samo strukturna jednakost.
+
+**Testovi:**
+- `tests/unit/compare_test.cpp`, suite `Compare`, 14 testova (NullEqualsNullIsUnknownForAllOps, NullWithAnythingIsUnknownWithoutThrow, NullAgeNotEqual30IsUnknown, Integer1000Vs127, IntegerBoundaries, TextLexicographic, Boolean, Double, DoubleNaN, IncompatibleTypesThrowInternal, IncompatibleMessage, Comparable, OpSymbol, FlipIsInvolutionAndSwapsSides).
+- ctest 51/51.
+
+**Otvoreno:**
+- Stil formatiranja u `src/common/` nije ujednačen (`tri.cpp` uvlači `case`, ostale datoteke prate `.clang-format`). `clang-format` nije instaliran; kad se instalira, jednom proći cijeli `src/common/`.
+- Sljedeće: korak 2.6 (`Row` i RID).
+
+---

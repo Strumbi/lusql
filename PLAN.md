@@ -85,7 +85,7 @@ lusql/
 
 - [x] 1. `Type` enum: `Integer` (pokriva `INTEGER`/`BIGINT`), `Text` (pokriva `TEXT`/`VARCHAR`), `Boolean`, `Double`; parsiranje imena tipa neovisno o velikim slovima.
 - [x] 2. `Value` (`std::variant`) + pomoćne funkcije `isNull()`, `typeOf()`, `toString()` za ispis.
-- [ ] 3. **Jedna funkcija usporedbe** `Tri compare(const Value&, CmpOp, const Value&)`:
+- [x] 3. **Jedna funkcija usporedbe** `Tri compare(const Value&, CmpOp, const Value&)`:
    - bilo koja strana NULL → `Unknown`
    - INTEGER ↔ INTEGER, TEXT ↔ TEXT, BOOL ↔ BOOL (opcionalno INTEGER ↔ DOUBLE)
    - nekompatibilni tipovi → interna greška (analyzer ih mora uhvatiti ranije)
