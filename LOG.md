@@ -318,3 +318,23 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - Faza 2 je ovim korakom kompletna.
 
 ---
+
+## 2026-12-05 — Formatiranje koda clang-formatom (izvan koraka plana)
+
+**Što je napravljeno:**
+- `clang-format` 23.1.7 instaliran je (`/opt/homebrew/bin/clang-format`) i primijenjen na `src/common/` i `include/lusql/` (10 datoteka) commitom `d26dea5`, mergeano kroz PR #6 (merge commit `b603036`).
+- Promijenjeni su samo razmaci i prelamanje redaka; tokeni koda i `#include` su nepromijenjeni (provjereno usporedbom bez whitespacea; jedina razlika je prelomljeni komentar u `value.cpp`). ctest 57/57.
+- `tests/unit/` nije formatiran (izvan opsega promjene).
+
+**Ključne odluke:**
+- Jednolinijska tijela slobodnih funkcija razlomljena su u blokove. U `.clang-format` je `AllowShortFunctionsOnASingleLine: Inline`, a to dopušta kratke funkcije u jednom retku samo ako su definirane unutar klase, ne i slobodne funkcije.
+- Hook za formatiranje nakon Edit/Write sada stvarno djeluje, jer je alat instaliran.
+
+**Testovi:** nije dodan nijedan test; postojeći ctest prolazi 57/57.
+
+**Otvoreno / sljedeće:**
+- Zatvara otvorene točke o `clang-formatu` iz unosa "Faza 2, korak 1: Tipovi stupaca (`Type`)", "Faza 2, korak 3: Jedna funkcija usporedbe (`compare`)" i "Faza 2, korak 6: Row i RID".
+- `clang-format --dry-run` na `tests/unit/*.cpp` još prijavljuje 5 upozorenja: `compare_test.cpp` (1), `error_test.cpp` (2), `smoke_test.cpp` (2). Testovi se formatiraju zasebnom promjenom.
+- Napomena: commit `d26dea5` ima tip `style`, koji nije na popisu tipova u `/commit-orkestrator` (fix, docs, build, refactor, test, chore).
+
+---
