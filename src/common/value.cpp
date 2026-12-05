@@ -10,7 +10,8 @@ namespace lusql {
 
 // Redoslijed alternativa je dio sučelja (typeOf i ispis ovise o njemu).
 // Zaštita konstrukcije: C++20 (P0608) isključuje sužavajuće konverzije i konverziju u bool iz
-// ne-bool tipova, pa Value{"abc"} drži std::string, a Value{1} drži int64_t (provjerava value_test).
+// ne-bool tipova, pa Value{"abc"} drži std::string, a Value{1} drži int64_t (provjerava
+// value_test).
 static_assert(std::is_same_v<std::variant_alternative_t<1, Value>, std::int64_t>);
 static_assert(std::is_same_v<std::variant_alternative_t<2, Value>, std::string>);
 static_assert(std::is_same_v<std::variant_alternative_t<3, Value>, bool>);
@@ -52,22 +53,24 @@ std::string quoteText(const std::string& s) {
     return out;
 }
 
-}  // namespace
+} // namespace
 
-bool isNull(const Value& v) noexcept { return std::holds_alternative<Null>(v); }
+bool isNull(const Value& v) noexcept {
+    return std::holds_alternative<Null>(v);
+}
 
 std::optional<Type> typeOf(const Value& v) noexcept {
     switch (v.index()) {
-        case 1:
-            return Type::Integer;
-        case 2:
-            return Type::Text;
-        case 3:
-            return Type::Boolean;
-        case 4:
-            return Type::Double;
-        default:
-            return std::nullopt;  // NULL (ili valueless_by_exception)
+    case 1:
+        return Type::Integer;
+    case 2:
+        return Type::Text;
+    case 3:
+        return Type::Boolean;
+    case 4:
+        return Type::Double;
+    default:
+        return std::nullopt; // NULL (ili valueless_by_exception)
     }
 }
 
@@ -94,9 +97,17 @@ std::string toSqlLiteral(const Value& v) {
     return toString(v);
 }
 
-Value makeInt(std::int64_t v) { return Value{std::in_place_type<std::int64_t>, v}; }
-Value makeText(std::string v) { return Value{std::in_place_type<std::string>, std::move(v)}; }
-Value makeBool(bool v) { return Value{std::in_place_type<bool>, v}; }
-Value makeDouble(double v) { return Value{std::in_place_type<double>, v}; }
+Value makeInt(std::int64_t v) {
+    return Value{std::in_place_type<std::int64_t>, v};
+}
+Value makeText(std::string v) {
+    return Value{std::in_place_type<std::string>, std::move(v)};
+}
+Value makeBool(bool v) {
+    return Value{std::in_place_type<bool>, v};
+}
+Value makeDouble(double v) {
+    return Value{std::in_place_type<double>, v};
+}
 
-}  // namespace lusql
+} // namespace lusql

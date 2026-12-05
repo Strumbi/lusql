@@ -17,4 +17,4 @@ std::optional<Type> parseType(std::string_view name) noexcept;
 // Kanonsko ime tipa: "INTEGER", "TEXT", "BOOLEAN", "DOUBLE".
 std::string_view typeName(Type t) noexcept;
 
-}  // namespace lusql
+} // namespace lusql
