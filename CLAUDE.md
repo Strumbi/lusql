@@ -54,10 +54,12 @@ Invarijante koje se lako prekrše:
 
 ## Radni tok (obavezno)
 
-- Implementacija se radi preko `/orkestrator <faza|N.M|sljedeći>`, a provjera preko `/test-orkestrator`. Orkestrator ne piše kod;
+- Implementacija se radi preko `/orkestrator <faza|N.M|sljedeći>`, a provjera preko `/test-orkestrator`. Manje promjene izvan
+  koraka plana (konfiguracija, ispravci dokumenata) idu preko `/commit-orkestrator <opis>`: grana `chore/<opis>`, provjera, commit,
+  a uz pitanje korisnika i PR i merge. Orkestrator ne piše kod;
   posao delegira subagentima iz `.claude/agents/`, koji imaju podijeljena područja datoteka (vidi njihove opise). Nakon svakog
   subagenta test-agent provjerava rezultat.
-- Svaka faza ima svoju granu `faza-<N>-<opis>`. Korak u PLAN.md (`- [ ]` → `- [x]`) označava samo orkestrator, i to tek kad su testovi zeleni.
+- Svaka faza ima svoju granu `faza-<N>-<opis>` (manje promjene: `chore/<opis>`). Korak u PLAN.md (`- [ ]` → `- [x]`) označava samo orkestrator, i to tek kad su testovi zeleni.
   Hook `.claude/hooks/plan_progress.py` tada traži commit (commit-agent, poruku odobrava korisnik). Kad je faza kompletna,
   orkestrator pita korisnika za push, a zatim slijede PR, merge, `git switch main`, `git pull` i `git branch -d`.
 - Commit poruke su Conventional Commits na hrvatskom (`feat(parser): …`) i završavaju doslovnim retkom

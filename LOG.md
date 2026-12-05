@@ -123,3 +123,30 @@ Kronološki zapis napretka, odluka i testova Faze 1–13 (vidi `PLAN.md`). Redos
 - Prave golden datoteke (uključujući fixture iz §14) dolaze u fazi 10
 
 ---
+
+## 2026-12-05 — Radni tok: promjene izvan koraka plana
+
+**Što je napravljeno:**
+- **docs-agent prebačen s Haiku 4.5 na Sonnet 5.5** (commit `3b2933f`, `.claude/agents/docs-agent.md`)
+- **Push, PR i merge na kraju faze uz odobrenje** (commit `6a4f1f9`, PR #2)
+  - Orkestrator na kraju faze pita korisnika za push. Na "da" commit-agent radi `git push -u origin <grana>` i otvara PR. Test-agent provjerava PR, a commit-agent radi merge (`gh pr merge --merge`), zatim `git switch main`, `git pull` i `git branch -d`.
+  - U `.claude/settings.json` su push na `main`, `--force` i brisanje remote grane zabranjeni, a `git push -u origin`, `gh pr merge` i `git pull` traže odobrenje.
+- **Pull prije nove grane i `/commit-orkestrator`** (necommitano, ulazi u ovaj commit: `.claude/agents/commit-agent.md`, `.claude/skills/commit-orkestrator/SKILL.md`, `CLAUDE.md`)
+  - Commit-agent prije kreiranja grane faze radi `git switch main && git pull --ff-only`, da faza krene od ažurnog `main`.
+  - Novi skill `/commit-orkestrator <opis>` služi za manje promjene izvan koraka PLAN.md. Na `main` radi granu `chore/<opis>`. Na grani faze radi zaseban commit bez PR-a. Test-agent provjerava promjenu i commit, a commit-agent commita. Na `chore/…` grani, uz pitanje korisnika, slijede push, PR i merge kao na kraju faze.
+
+**Ključne odluke i zašto:**
+- Na Haiku 4.5 je docs-agent u koraku 1.4 izmišljao sadržaj (npr. fsync u destruktoru kao jamstvo trajnosti, nepostojeće subagente, izmišljene poruke o greškama), pa su trebala dva kruga popravaka. Zato je prebačen na Sonnet 5.5.
+- Merge commit (`--merge`) čuva commitove po koracima.
+- GitHub ne dopušta autoru da odobri (approve) vlastiti PR, pa je "odobrenje" provjera test-agenta plus korisnikovo odobrenje merge naredbe.
+- Pull prije nove grane: PR #3 (`CLAUDE.md`) je mergean na GitHubu, pa bi lokalni `main` bez pulla bio zastario. `--ff-only` odbija pull ako bi trebao merge.
+
+**Testovi:**
+- Nema promjena koda; testovi nisu pokretani.
+
+**Otvoreno:**
+- Nema.
+
+Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
+
+---
