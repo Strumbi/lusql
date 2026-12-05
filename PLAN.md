@@ -90,7 +90,7 @@ lusql/
    - INTEGER ↔ INTEGER, TEXT ↔ TEXT, BOOL ↔ BOOL (opcionalno INTEGER ↔ DOUBLE)
    - nekompatibilni tipovi → interna greška (analyzer ih mora uhvatiti ranije)
 - [x] 4. `Tri triAnd`, `triOr`, `triNot` prema tablicama istinitosti iz §2.
-- [ ] 5. `LusqlError` hijerarhija s točnim formatima poruka iz §12 (`no such table: x`, `ambiguous column: x`, …).
+- [x] 5. `LusqlError` hijerarhija s točnim formatima poruka iz §12 (`no such table: x`, `ambiguous column: x`, …).
 - [ ] 6. `Row = std::vector<Value>`, `RID { uint32_t page; uint16_t slot; }` s `==`, `<` i hashom.
 
 **Testovi:** sve kombinacije AND/OR s Unknown; `NULL = NULL` → Unknown; usporedba 1000 vs 127 (§13); stringovi leksikografski.

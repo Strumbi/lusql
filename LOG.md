@@ -218,3 +218,47 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - Nema otvorenih pitanja. Sljedeće: korak 2.5 (`LusqlError`), zatim 2.3 i 2.6.
 
 ---
+
+## 2026-12-05 — Faza 2, korak 5: Greške (`LusqlError`)
+
+**Što je napravljeno:**
+- Javni header `include/lusql/error.h` i `src/common/error.cpp` (dodan u popis `lusql_core` u root `CMakeLists.txt`; `tests/unit/error_test.cpp` dodan u `lusql_tests` u `tests/CMakeLists.txt`).
+- `SourcePos {line, column}` (1-based, zadano 1, `operator==`).
+- `enum class ErrorKind` s 12 vrsta: Parse, Unsupported, UnknownTable, UnknownColumn, AmbiguousColumn, TableExists, DuplicateColumn, UnknownType, TypeMismatch, ValueCount, IndexExists, Internal. `errorKindName` vraća snake_case imena (npr. `unknown_table`).
+- `LusqlError : std::runtime_error` s `kind()` i `pos()`; podklase `ParseError`, `SemanticError`, `InternalError`; `namespace errors` s factory funkcijama.
+- Tekstovi poruka (`what()`):
+
+  | Vrsta | Poruka |
+  |---|---|
+  | Parse | `parse error at line L, column C: <detail>` |
+  | Unsupported | `unsupported: <feature>` |
+  | UnknownTable | `no such table: x` |
+  | UnknownColumn | `no such column: x` |
+  | AmbiguousColumn | `ambiguous column: x` |
+  | TableExists | `table already exists: x` |
+  | DuplicateColumn | `duplicate column: x` |
+  | UnknownType | `unknown type: X` |
+  | TypeMismatch | `type mismatch: <detail>` |
+  | ValueCount | `wrong number of values: expected N, got M` |
+  | IndexExists | `index already exists: x` |
+  | Internal | `internal error: <detail>` |
+
+**Ključne odluke i zašto:**
+- `namespace errors` je jedino mjesto gdje nastaju tekstovi poruka.
+- Poruke nemaju prefiks `error: `; dodaje ga formatter u fazi 10.
+- Pozicija ulazi u tekst samo kod Parse. Kod ostalih vrsta (npr. `unsupported` sa zadanom pozicijom) dostupna je samo kroz `pos()`, da poruke ostanu stabilne za golden testove.
+- Header je javni jer će greške izaći kroz `Result` (faza 10).
+- `unsupported` vraća baznu `LusqlError`, jer može nastati i u parseru i u analyzeru.
+- Odstupanje od plana: `SourcePos` ima zadane vrijednosti `= 1` i `operator== = default`; i dalje je agregat.
+- Poruke se slažu sa `std::string` / `std::to_string`, bez `<format>` i iostreama.
+- §12 doslovno navodi samo poruke `no such table: x`, `no such column: x` i `ambiguous column: x`; ostale su vrste u §12 opisane bez teksta, pa su tekstovi gore odluka implementacije. `IndexExists` i `Internal` nisu u §12; dodani su za catalog (indeksi) i za `compare()` s nekompatibilnim tipovima (korak 2.3).
+
+**Testovi:**
+- `tests/unit/error_test.cpp`, suite `Error`, 11 testova (ParseMessage, ParseMessageOtherPosition, Unsupported, UnsupportedWithPosKeepsTextWithoutPos, SemanticMessages, InternalMessage, NoPositionForSemanticAndInternal, CatchAsLusqlErrorAndStdException, CatchAsConcreteSubclasses, KindNamesDistinctAndNonEmpty, SourcePosDefaultsAndEquality).
+- ctest 37/37.
+
+**Otvoreno:**
+- Vrste grešaka za trajnost (npr. I/O) dodaju se u fazi 11.
+- Sljedeće: korak 2.3 (`compare`), zatim 2.6.
+
+---
