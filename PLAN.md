@@ -99,7 +99,7 @@ lusql/
 
 ## Faza 3 — Catalog (§1, §7)
 
-- [ ] 1. `ColumnDef { name, type }`, `IndexDef { name, table, column, kind: Hash|BTree }`, `TableSchema { name, columns, indexes }`.
+- [x] 1. `ColumnDef { name, type }`, `IndexDef { name, table, column, kind: Hash|BTree }`, `TableSchema { name, columns, indexes }`.
 - [ ] 2. `Catalog` API: `createTable`, `dropTable`, `addColumn` (samo na kraj), `createIndex`, `dropIndexesOf`, `getTable`, `listTables`, `columnIndex(table, name) -> optional<size_t>`.
 - [ ] 3. Imena tablica/stupaca: usporedba case-insensitive, ali čuva se izvorni oblik za ispis (odluku zapisati u `GRAMATIKA.md`).
 - [ ] 4. Validacije: tablica već postoji, dupli stupac, nepoznat tip, ime indeksa već postoji.

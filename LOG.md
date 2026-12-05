@@ -351,3 +351,26 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 **Otvoreno:** nema.
 
 ---
+
+## 2026-12-05 — Faza 3, korak 1: Tipovi sheme (ColumnDef, IndexDef, TableSchema)
+
+**Što je napravljeno:**
+- Nove datoteke `src/catalog/schema.h`, `src/catalog/schema.cpp` i `src/catalog/name_key.h`; `schema.cpp` dodan u popis `lusql_core` u root `CMakeLists.txt`.
+- `TableId = std::uint32_t` i `kInvalidTableId = 0`. Odluka zapisana u komentaru u `src/catalog/schema.h`: id kreće od 1 i ne koristi se ponovno. Planirano za korak 3.2: dodjeljivanje id-ova radi `Catalog` (još ne postoji). Treba ih faza 4 (storage se adresira po `TableId`) i faza 11 (tablice se spremaju kao `<table_id>.tbl`).
+- `enum class IndexKind { Hash, BTree }` i `indexKindName()` koji vraća "HASH" / "BTREE" (iza `switch`a vraća "?" zbog upozorenja kompajlera).
+- `ColumnDef` (`name`, `type`), `IndexDef` (`name`, `table`, `column`, `kind`) i `TableSchema` (`id`, `name`, `columns`, `indexes`) su agregati s defaultnim `operator==`. `indexes` su po redoslijedu kreiranja.
+- `TableSchema::columnIndex(name)` vraća poziciju stupca ili `std::nullopt`.
+
+**Ključne odluke i zašto:**
+- Sve usporedbe imena idu kroz jednu funkciju `nameKey()` u `catalog/name_key.h`. Zasad je identitet. Planirano za korak 3.3 (PLAN.md 3.3): `nameKey()` postaje case-insensitive; vidi komentar u `src/catalog/name_key.h`. Tako se pravilo o velikim/malim slovima mijenja na jednom mjestu.
+- `columnIndex` je `noexcept`, a `nameKey` može baciti `bad_alloc`. Poziv je zato u `try/catch`, a kod greške alokacije vraća `nullopt`.
+- Plan za korak 3.2 (ne postoji još): `IndexDef::table` i `column` popunjavat će `Catalog` kanonskim imenima iz sheme.
+- Includeovi u `src/catalog` su samo standardni, `catalog/...` i `lusql/type.h` (korak 3.5 će to provjeravati).
+
+**Testovi:** `tests/unit/schema_test.cpp`, suite `Schema`, 7 testova: `IndexKindName`, `ColumnDefEquality`, `IndexDefEquality`, `ColumnIndexFindsPosition`, `ColumnIndexMissingIsNullopt`, `DefaultIdIsInvalid`, `TableSchemaEquality`. Namjerno nema testova o velikim/malim slovima do koraka 3.3. ctest 64/64.
+
+**Otvoreno:**
+- Korak 3.2 (plan): `Catalog` dodjeljuje `TableId` i popunjava `IndexDef::table`/`column`.
+- Korak 3.3: `nameKey()` postaje case-insensitive; tada se dodaju testovi o velikim/malim slovima.
+
+---
