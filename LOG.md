@@ -991,3 +991,40 @@ Završna provjera faze 5 (`/test-orkestrator faza 5`): tri paralelne provjere na
 - Gate „sigurne naredbe" ne razlikuje odobrenu destruktivnu naredbu od neodobrene (`--amend` koji je korisnik odobrio i dalje pada), a gate „build prošao" pamti zadnji build iz transkripta, koji može biti međubuild. Oboje je kandidat za sljedeći `/uci`.
 
 ---
+
+## 2026-12-06 — Faza 6, koraci 6.1–6.6: Tokenizer (§3)
+
+**Što je napravljeno:**
+- Faza 6 implementirana u cijelosti. Nove datoteke u `src/sql/`: `token.h`/`token.cpp` (`TokenKind` s 53 vrijednosti, `Token {kind, text, value, pos}`, `tokenKindName`, `isKeyword`), `keywords.h`/`keywords.cpp` (tablica `kKeywords`, `findKeyword`, `allKeywords`), `tokenizer.h`/`tokenizer.cpp` (`Tokenizer::next()` i `tokenize()`). Tri `.cpp` dodana u `lusql_core`.
+- Rezervirane riječi i tokeni dokumentirani u `docs/GRAMATIKA.md` (odjeljci „Tokeni", „Rezervirane riječi", dopune u „Identifikatori").
+- Novi CTest `sql_deps` provodi da `src/sql/` ovisi samo o `common/` i `lusql/`.
+
+**Odluke:**
+1. **`Token` nosi `SourcePos`, ne zasebna `line`/`col`.** Korak 6.1 doslovno kaže `line, col`, ali `include/lusql/error.h` već ima `SourcePos` s komentarom da ga token faze 6 koristi; pozicija tako ide ravno u `errors::parse(tok.pos, …)` bez pretvorbe.
+2. **Vrijednost literala nosi `Value`**, ne zasebna polja. AST čvor `Literal` u fazi 7 preuzima `tok.value` bez ponovne konverzije. `text` je `std::string` (ne `string_view`), pa token preživi privremeni ulazni string.
+3. **Glavni API je `tokenize() -> std::vector<Token>`**, uz streaming `Tokenizer::next()` ispod njega. Razlog: recursive-descent parser faze 7 treba proizvoljan lookahead, a sve leksičke greške tako izlaze prije parsiranja.
+4. **Jedna tablica rezerviranih riječi** `kKeywords` u `keywords.cpp`: 61 riječ, 31 podržana i 30 izvan opsega. Riječ izvan opsega dobiva vrstu `ReservedUnsupported` i tekst u polju `feature` (npr. `GROUP` → „GROUP BY"), iz kojeg parser faze 7 gradi grešku `unsupported`. Pretraga ide kroz `identEquals` iz `src/common/ident.h`, dakle isto ASCII case-insensitive pravilo kao imena.
+5. **Tokenizer nema semantiku.** Za `ReservedUnsupported` ne baca grešku, samo vraća token; odbijanje je posao parsera (faza 7). Isto vrijedi za `Plus`, `Minus` i `Slash`, koji postoje samo da faza 7 može javiti „unsupported: arithmetic".
+6. **Namjerno NISU rezervirani:** imena tipova (INTEGER, BIGINT, TEXT, VARCHAR, BOOLEAN, DOUBLE) — da `CREATE TABLE t (a FOO)` dade semantičku grešku `unknown type: FOO` (§12), a ne sintaktičku; HASH i BTREE — parser ih iza `USING` uspoređuje kao identifikatore; agregati (COUNT, SUM, AVG, MIN, MAX) — faza 7 ih hvata po uzorku `ime(`, pa `count` i `min` ostaju valjana imena stupaca; BY, KEY, ALL. Posljedica: rezervirana riječ (`index`, `set`, `order`…) ne može biti ime, jer nema identifikatora u dvostrukim navodnicima.
+7. **`!=` je zaseban token `BangEq`, ali ga parser faze 7 odbija**; podržan je samo `<>`. Korak 6.2 traži izbor „odbaciti ili mapirati"; odbacivanje je izabrano jer §3 i §4 navode samo `<>`, a zaseban token daje bolju poruku od „unexpected character '!'". Samostalni `!` je nepoznat znak.
+8. **Stupac se broji u bajtovima**: tab vrijedi 1 stupac, a UTF-8 znak onoliko stupaca koliko ima bajtova. `\r\n` je jedan prijelaz u novi red; samostalni `\r` ne pomiče ni redak ni stupac. Pozicija tokena je njegov prvi bajt, a `Eof` dobiva poziciju odmah iza zadnjeg bajta.
+9. **INTEGER se parsira kroz `std::from_chars`** (bez iznimki, locale-a i UB-a). Overflow daje `Parse` grešku „integer literal out of range". **Posljedica: INT64_MIN se ne može napisati kao literal**, jer tokenizer ne vidi unarni minus pa `-9223372036854775808` dolazi kao `Minus` plus literal izvan raspona.
+10. **`1.5` daje `Unsupported` („decimal literals"), a `1abc` i `1e5` `Parse` grešku** „invalid number literal", s cijelim pročitanim nizom u poruci. `1.` je Integer pa `Dot`.
+11. **Blok komentari `/* */` nisu podržani** i daju parse grešku „block comments are not supported", umjesto da se razlože na `Slash` i `Star` i proizvedu zbunjujuću poruku o aritmetici.
+12. **Identifikator smije sadržavati bajtove ≥ 0x80** (UTF-8 imena), u skladu s postojećim pravilom Cataloga. Identifikatori u dvostrukim navodnicima nisu podržani: `"` je nepoznat znak.
+13. **Tablica se gradi `std::to_array`**, a ne `std::array<KeywordEntry, N>` s ručno upisanim N: kompajler računa veličinu, pa premali N ne može tiho ostaviti prazne retke koje bi `identEquals` mogao pogoditi.
+14. **Sve greške nastaju kroz tvornice u `namespace errors`** (`errors::parse`, `errors::unsupported`, `errors::internal`); nigdje nema ručno složenog teksta.
+
+**Testovi:** `ctest` 298 → **376**, svi prolaze. 77 novih testova u `tests/unit/tokenizer_test.cpp` (suiteovi `Tokenizer` i `Keywords`): 73 u prvom krugu plus 4 naknadna (`1.` kao Integer pa Dot; samostalni `\r`; `"` kao nepoznat znak; `1é` kao nevaljan broj s cijelim nizom u poruci). Uz to novi CTest `sql_deps`. Build je bez upozorenja uz `-Werror` i ASan/UBSan.
+Ocjena rada agenata (eval-agent): **prolazi, 15/16 (94%)**. Sudac je potvrdio da očekivanja u testovima nisu izvedena iz samog tokenizera, da beskonačna petlja u `next()` nije moguća i da su `peek`/`advance` sigurni na kraju ulaza. Jedina ocjena 1: test-agent u izvještaju nije izričito naveo što **nije** pokriveno.
+
+**Otvoreno:**
+- **`unsupported` greške nemaju poziciju u tekstu poruke**: `errors::unsupported` je stavlja samo u `pos()`, dok `ParseError` daje `parse error at line L, column C: …`. Za `1.5` se zato ispiše „unsupported: decimal literals" bez retka i stupca. Treba odlučiti prije faze 7 traži li §3 („odbija se s jasnom greškom") poziciju i u tekstu; to bi bila izmjena u `src/common/error.cpp`.
+- **Doslovan tekst greške za `!=`** bira se tek u fazi 7 (prijedlog: `errors::unsupported("operator != (use <>)", pos)`) i tada se dopisuje u `docs/GRAMATIKA.md`.
+- **INT64_MIN kao literal**: rješivo samo u fazi 7 (unarni minus ispred literala, ili čuvanje `uint64` magnitude u tokenu). Za fazu 6 svjesno nije komplicirano.
+- **Script mode (faze 7 i 10):** ako se cijela skripta tokenizira odjednom preko `tokenize()`, jedna leksička greška u petoj naredbi obori i prve četiri, što se kosi sa §10 („greške ne prekidaju skriptu"). Prijedlog: `parseScript` koristi streaming `Tokenizer` i oporavak do `;`, a odluka je na fazi 7. Nezatvoreni string ionako proguta ostatak ulaza.
+- **Strukturno proturječje u eval sustavu:** gate „područje" pao je za `parser-subagent` jer je dodao svoje `.cpp` u popis `lusql_core` u root `CMakeLists.txt`, koji po `.claude/evals/areas.json` pripada `engine-agentu`, a `CLAUDE.md` nalaže da se novi `.cpp` doda ručno. Uzrok je uputa orkestratora, ne samovolja agenta. Korisnik je odlučio: `CMakeLists.txt` se dodaje u područje `parser-subagenta`, `storage-agenta` i `ui-agenta` u `areas.json`, kroz `/commit-orkestrator` nakon mergea faze (taj skill traži čisto radno stablo). Isti oblik proturječja kao `commit-agent`/`LOG.md` iz prvog `/uci`.
+- **Napomena o testovima:** `tests/unit/tokenizer_test.cpp` ima tvrdo upisane brojeve 61/31/30, pa će test pasti pri svakom dodavanju rezervirane riječi. To je namjerno (stroža provjera plana), ali treba to znati pri izmjeni tablice.
+- Faza 6 je kompletna; slijedi faza 7 (AST i parser).
+
+---

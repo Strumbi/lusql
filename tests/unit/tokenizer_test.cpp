@@ -586,5 +586,41 @@ TEST(Tokenizer, TokenKindNames) {
     EXPECT_EQ(tokenKindName(K::KwSelect), "SELECT");
 }
 
+// ---- Slučajevi koje tvrdi docs/GRAMATIKA.md ----
+
+TEST(Tokenizer, IntegerDotWithoutDigitIsIntegerThenDot) {
+    const auto toks = tokenize("1.");
+    ASSERT_EQ(toks.size(), 3u);
+    EXPECT_EQ(toks[0].kind, K::Integer);
+    EXPECT_EQ(toks[0].value, makeInt(1));
+    EXPECT_EQ(toks[1].kind, K::Dot);
+    EXPECT_EQ(toks[1].pos, (SourcePos{1, 2}));
+    EXPECT_EQ(toks[2].kind, K::Eof);
+    EXPECT_EQ(toks[2].pos, (SourcePos{1, 3}));
+}
+
+TEST(Tokenizer, LoneCarriageReturnDoesNotMoveColumnNorLine) {
+    const auto toks = tokenize("a\rb");
+    ASSERT_EQ(toks.size(), 3u);
+    EXPECT_EQ(toks[0].text, "a");
+    EXPECT_EQ(toks[0].pos, (SourcePos{1, 1}));
+    EXPECT_EQ(toks[1].text, "b");
+    EXPECT_EQ(toks[1].pos, (SourcePos{1, 2}));
+    EXPECT_EQ(toks[2].pos, (SourcePos{1, 3}));
+}
+
+TEST(Tokenizer, DoubleQuoteIsUnexpectedCharacter) {
+    const ParseError e = expectParseError("a \"x\"");
+    EXPECT_EQ(std::string(e.what()), "parse error at line 1, column 3: unexpected character '\"'");
+    ASSERT_TRUE(e.pos().has_value());
+    EXPECT_EQ(*e.pos(), (SourcePos{1, 3}));
+}
+
+TEST(Tokenizer, DigitFollowedByUtf8ByteIsInvalidNumberWithWholeRun) {
+    const ParseError e = expectParseError("1\xC3\xA9");
+    EXPECT_EQ(std::string(e.what()),
+              "parse error at line 1, column 1: invalid number literal: 1\xC3\xA9");
+}
+
 } // namespace
 } // namespace lusql

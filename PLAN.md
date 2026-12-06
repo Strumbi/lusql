@@ -149,7 +149,7 @@ lusql/
 - [x] 1. `Token { kind, text, value, line, col }`.
 - [x] 2. Vrste: ključna riječ, identifikator, INTEGER literal (64-bit, provjera overflowa), STRING literal (`'it''s'`), TRUE/FALSE, NULL, operatori `= <> < <= > >=` (opcionalno `!=` → odbaciti ili mapirati — dokumentirati), interpunkcija `( ) , ; . *`, EOF.
 - [x] 3. Ključne riječi case-insensitive; identifikatori čuvaju izvorni oblik.
-- [ ] 4. **Lista rezerviranih riječi** u jednoj tablici u kodu + dokumentirana u `GRAMATIKA.md`. Uključiti i riječi izvan opsega (`GROUP`, `ORDER`, `LIMIT`, `DISTINCT`, `LEFT`, `UNION`, `PRIMARY`…) kako bi parser mogao dati jasnu grešku "unsupported".
+- [x] 4. **Lista rezerviranih riječi** u jednoj tablici u kodu + dokumentirana u `GRAMATIKA.md`. Uključiti i riječi izvan opsega (`GROUP`, `ORDER`, `LIMIT`, `DISTINCT`, `LEFT`, `UNION`, `PRIMARY`…) kako bi parser mogao dati jasnu grešku "unsupported".
 - [x] 5. Komentari `-- ...` (korisno za skripte).
 - [x] 6. Greške: nezatvoreni string, nepoznati znak — s redak/stupac pozicijom.
 
