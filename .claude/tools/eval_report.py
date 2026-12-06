@@ -133,9 +133,35 @@ def rel(path, project):
     return None if r.startswith("..") else r
 
 
-# git/gh plus ljuskine naredbe bez učinka na stablo (`echo ANCESTOR_YES` kao marker
-# rezultata je čest u git provjerama i ne čini ih manje git provjerama).
-_GIT_ONLY_RE = re.compile(r"^(git|gh|echo|true|false|:)(\s|$)")
+# Separatori moraju uključivati `\n` i `&`, inače `git status\nrm -rf x` izgleda kao
+# jedan segment i izuzeće bi se priznalo runu koji briše datoteke.
+_SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[;|&\n]")
+# Ljuskine naredbe bez učinka na stablo (`echo ANCESTOR_YES` kao marker rezultata je
+# čest u git provjerama i ne čini ih manje git provjerama).
+_BEZOPASNE_RE = re.compile(r"^(echo|true|false|:)(\s|$)")
+# SAMO git/gh podnaredbe koje čitaju. `git checkout`, `stash`, `apply`, `commit`,
+# `reset`, `clean` i `gh pr merge` mijenjaju stanje i ne smiju proći kao "provjera".
+_GIT_READ = {"status", "log", "diff", "show", "rev-parse", "ls-files", "cat-file",
+             "check-ignore", "merge-base", "describe", "shortlog", "blame", "rev-list",
+             "name-rev", "symbolic-ref", "ls-remote", "ls-tree", "var", "count-objects"}
+_GH_READ = {"view", "list", "checks", "diff", "status"}
+# `git branch` čita samo bez ovih zastavica.
+_BRANCH_MUTIRA_RE = re.compile(r"(^|\s)(-d|-D|-m|-M|-c|-C|--delete|--move|--copy|--edit-description)(\s|$)")
+
+
+def _git_cita(dio):
+    """Je li segment git/gh naredba koja samo čita."""
+    t = dio.split()
+    if not t:
+        return False
+    if t[0] == "git":
+        pod = next((a for a in t[1:] if not a.startswith("-")), None)
+        if pod == "branch":
+            return not _BRANCH_MUTIRA_RE.search(dio)
+        return pod in _GIT_READ
+    if t[0] == "gh":
+        return any(a in _GH_READ for a in t[1:])
+    return False
 
 
 def samo_git_provjera(run):
@@ -157,12 +183,16 @@ def samo_git_provjera(run):
     if not cmds:
         return False
     for cmd in cmds:
+        # Supstitucija naredbe može sakriti bilo što (`git status $(touch f)`), a
+        # dijeljenje po separatorima je ne vidi. Konzervativno: odbij izuzeće.
+        if "$(" in cmd or "`" in cmd:
+            return False
         # Odbaci uvodni `cd ... &&` pa pogledaj svaki segment naredbe.
-        for dio in re.split(r"&&|\|\||;|\|", cmd):
+        for dio in _SEGMENT_SPLIT_RE.split(cmd):
             dio = dio.strip()
             if not dio or dio.startswith("cd ") or dio == "cd":
                 continue
-            if not _GIT_ONLY_RE.match(dio):
+            if not (_BEZOPASNE_RE.match(dio) or _git_cita(dio)):
                 return False
     return True
 

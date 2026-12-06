@@ -81,6 +81,44 @@ t("NEG: pisanje kroz pipe iza gita diskvalificira",
    not er.samo_git_provjera({"bash_cmds": [CD + "git diff | tee /tmp/x.patch"],
                              "files_written": [], "files_shell_written": []}))
 
+# --- 1c. Separatori `\n` i `&` (rupa koju je našao test-agent na PR-u #23) ----
+# Bez njih `git status\nrm -rf x` izgleda kao JEDAN segment i izuzeće bi se priznalo
+# runu koji briše datoteke. To je lažni negativ gatea — najgora vrsta.
+
+for zli, opis in [("rm -rf x", "rm"), ("sed -i s/a/b/ f", "sed -i"),
+                  ("cat > f", "cat >"), ("ctest --test-dir build", "ctest")]:
+    t(f"NEG: `{opis}` iza novog retka diskvalificira",
+       not er.samo_git_provjera({"bash_cmds": [CD + "git status\n" + zli],
+                                 "files_written": [], "files_shell_written": []}))
+    t(f"NEG: `{opis}` iza & diskvalificira",
+       not er.samo_git_provjera({"bash_cmds": [CD + "git status & " + zli],
+                                 "files_written": [], "files_shell_written": []}))
+
+t("NEG: supstitucija naredbe $(...) diskvalificira",
+   not er.samo_git_provjera({"bash_cmds": [CD + "git status $(touch f)"],
+                             "files_written": [], "files_shell_written": []}))
+t("NEG: supstitucija kroz backtick diskvalificira",
+   not er.samo_git_provjera({"bash_cmds": [CD + "echo `sed -i x f`"],
+                             "files_written": [], "files_shell_written": []}))
+
+# --- 1d. Samo git podnaredbe koje ČITAJU ------------------------------------
+# `git checkout`, `stash`, `apply`, `commit`, `reset`, `clean` i `gh pr merge`
+# mijenjaju stanje i ne smiju proći kao "čista provjera".
+
+for mutira in ["git checkout -- f", "git stash", "git apply p", "git commit -m x",
+               "git reset --hard", "git clean -fd", "git restore f", "gh pr merge 23",
+               "git branch -d staro", "git branch -D staro"]:
+    t(f"NEG: `{mutira}` nije čitanje",
+       not er.samo_git_provjera({"bash_cmds": [CD + mutira],
+                                 "files_written": [], "files_shell_written": []}))
+
+for cita in ["git status --short", "git log --oneline -3", "git rev-parse HEAD",
+             "git branch --show-current", "git merge-base --is-ancestor a HEAD",
+             "git check-ignore .claude/state", "gh pr view 23", "gh pr checks 23"]:
+    t(f"`{cita}` je čitanje",
+       er.samo_git_provjera({"bash_cmds": [CD + cita],
+                             "files_written": [], "files_shell_written": []}))
+
 # --- 2. test_filtriran: prepoznavanje suženog pokretanja ----------------------
 # Zastavica se traži SAMO u segmentu lanca koji sadrži testnu naredbu, pa `-R`/`-E`
 # u `grep` dijelu iza cijevi ne proglašava puni suite filtriranim.
@@ -106,6 +144,20 @@ t("NEG: -R u susjednoj naredbi bez testa se ne broji",
    not ec.test_filtriran("echo -R && ctest --test-dir build"))
 t("poznato ograničenje: ctest -E se ne prepoznaje kao filter",
    not ec.test_filtriran("ctest --test-dir build -E golden"))
+
+# Rupe koje je našao test-agent na PR-u #23.
+t("NEG: grep -R iza novog retka ne čini puni suite filtriranim",
+   not ec.test_filtriran("ctest --test-dir build\ngrep -R x f"))
+t("NEG: grep -R iza & ne čini puni suite filtriranim",
+   not ec.test_filtriran("ctest --test-dir build & grep -R x"))
+t("zalijepljeni -Rfoo je filtrirano", ec.test_filtriran("ctest -Ranalyzer_deps"))
+t("ctest -L je filtrirano", ec.test_filtriran("ctest --test-dir build -L unit"))
+t("--label-regex je filtrirano", ec.test_filtriran("ctest --label-regex unit"))
+t("--rerun-failed je filtrirano", ec.test_filtriran("ctest --rerun-failed"))
+t("NEG: --output-on-failure i dalje nije filter",
+   not ec.test_filtriran("ctest --test-dir build --output-on-failure"))
+t("NEG: --test-dir se ne smije čitati kao -I filter",
+   not ec.test_filtriran("ctest --test-dir build"))
 
 # --- 3. gate "testovi zeleni" nad filtriranim pokretanjem ---------------------
 

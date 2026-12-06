@@ -64,10 +64,14 @@ VERDICT_RE = re.compile(r"\bNIJE OK\b|\bOK\b")
 # `-E` (ctest exclude) namjerno NIJE ovdje: `grep -E` je čest u istim naredbama
 # (`ctest … | grep -E "warning|error"`), pa bi puni suite lažno proglasio filtriranim
 # i time sakrio stvarni pad. Lažni negativ gatea gori je od lažnog pozitiva.
-TEST_FILTER_RE = re.compile(r"(^|\s)(-R(\s|=)|--tests-regex|--gtest_filter)")
+# `-R` hvata i zalijepljeni oblik (`-Rfoo`); `-L`/`-I`/`--rerun-failed` također sužavaju suite.
+TEST_FILTER_RE = re.compile(
+    r"(^|\s)(-R\S*|--tests-regex|--gtest_filter|-L\S*|--label-regex|-I(\s|=)|--rerun-failed)(\s|=|$)")
 # Isti razlog traži i da se zastavica gleda SAMO u segmentu s testnom naredbom:
 # `ctest … | grep -R x` ima `-R` u grep dijelu, a puni suite je svejedno pokrenut.
-SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[;|]")
+# `\n` i `&` MORAJU biti separatori: bez njih `ctest …\ngrep -R x` izgleda kao jedan
+# segment, pa bi puni suite bio lažno proglašen filtriranim (lažni negativ gatea).
+SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[;|&\n]")
 
 
 def test_filtriran(cmd):
