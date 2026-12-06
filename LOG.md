@@ -799,3 +799,34 @@ Koraci 3–5 eval petlje; prethodni unosi su „Sloj zapisa eval petlje" i „De
 - Alat `Agent` namjerno nije u matcheru: ranije je izmjereno da hook koji dira ulaz lomi auto-mode provjeru poziva subagenta. „Allow" ne dira ulaz, ali to nije provjereno.
 
 ---
+
+## 2026-12-06 — Popravak mjerenja eval petlje (izvan koraka plana)
+
+**Što je napravljeno:**
+- Eval petlja prvi put puštena nad stvarnom fazom (faza 5, koraci 5.1–5.5): pala su tri gatea, a nijedan nije bio stvaran problem u radu agenata, nego bug u mjerenju. Potvrđeno usporedbom s gitom: `git diff -- src include` bio je prazan, a `ctest` je neovisno dao 270/270.
+- `.claude/hooks/eval_capture.py`, `.claude/hooks/_hooklib.py`, `.claude/tools/eval_report.py`: ispravljena četiri buga u mjerenju i dvije manje greške (niže).
+- Novi fixture `subagent_stop_v2.json` s `transcript-v2.jsonl`; dopunjen `docs/AGENTI.md` (odjeljci 3 i 6).
+
+**Ključne odluke i zašto:**
+1. **Čitanje se brojalo kao pisanje.** `scan_transcript` je uzimao `input.file_path` za svaki alat, pa je `Read` punio isti popis kao `Write`; storage-agentu je gate „područje" pao zbog `src/common/compare.h`, `src/common/rid.h`, `include/lusql/error.h` i `include/lusql/value.h`, koje je samo pročitao. Popravak: `files_written` (Write, Edit, MultiEdit, NotebookEdit) i `files_read` (Read, NotebookRead) zamjenjuju `files_touched`; gateovi „područje", „memorija samo za čitanje" i „ne dira src/" gledaju samo pisanje.
+2. **Naredba se rezala prije prepoznavanja** (200 znakova, a prefiks `cd "<repo>" && ` sam troši ~95). Test-agentova naredba od 18 944 znaka davala je `tests_run=false`; isti kvar slijepio je gate „sigurne naredbe" i „bez regeneracije goldena". Popravak: prepoznavanje ide nad punom naredbom, rezanje (sada 1200 znakova) tek pri spremanju.
+3. **Tijelo heredoca ulazilo je u naredbu**, pa je sadržaj datoteke mogao lažno okinuti gate. Popravak: `compact_cmd()` izbacuje tijelo heredoca prije prepoznavanja; fixtura ima `ctest` i `reset --hard` unutar tijela i oni se ispravno ne broje.
+4. **Pisanje kroz shell nije ostavljalo trag**: test-agent je tri testne datoteke napisao heredocom, a popis datoteka bio je prazan. Popravak: `bash_write_targets()` vadi putanje iz `>`, `>>`, `tee`, `sed -i`, `cp`/`mv`/`install`, `rm`/`touch`/`mkdir`.
+- Manje ispravke: alati se broje po `id`-u (`walk_blocks` ulazi i u ugniježđene kopije; zapis je tvrdio `Bash: 10` za 5 stvarnih poziva); prozor čitanja transkripta s 256 KiB na 1 MiB (stvarni transkript od 345 KiB bio je odrezan).
+- **Dvije zamke koje je popravak sam umalo uveo** (uhvaćene prije commita): (a) `cd "<repo>/tests" && cat > unit/value_key_test.cpp` bilježilo se kao `unit/value_key_test.cpp`, što naspram repoa izgleda izvan `tests/`; popravak: relativne putanje razrješavaju se naspram uvodnog `cd` u istoj naredbi. (b) `S=/tmp/... && cp x $S/kopija.h` bilježilo je doslovni `$S/kopija.h`; popravak: putanje s neproširenim `$`, backtickom ili globom izbacuju se, jer se ne mogu razriješiti i jamče lažni pad. Pouka: gate koji griješi gori je od gatea kojeg nema (pali gate blokira prihvaćanje koraka), pa nova detekcija mora biti provjerena na stvarnim transkriptima prije nego uđe.
+- **Kompatibilnost:** `SCHEMA` u `_hooklib.py` podignut s 1 na 2. Zapisi `v1` se ne prepisuju i ne mogu se popraviti (podaci nisu snimljeni), pa im `eval_report.py` ne ocjenjuje gateove „područje", „memorija samo za čitanje", „ne dira src/" i (kad je `tests_run` false) „testovi pokrenuti", nego ih prikazuje kao `—` s razlogom. Preskočeni gate se od sada uvijek ispisuje, jer bi tiho izostavljen izgledao kao da je prošao.
+- **Znano ograničenje, namjerno nepromijenjeno:** kad jedna naredba radi i build i testove, bilježi se samo `tests_run`, a `build_ok` ostaje `null` (detekcija builda je u `elif` grani). `ctest --output-on-failure` ispisuje tekst testova koji može sadržavati `error:`, pa bi zajedničko prepoznavanje moglo lažno javiti „build javlja greške"; `null` pošteno znači „nije izmjereno".
+
+**Testovi:**
+- Nema C++ promjena, pa build i `ctest` nisu pokretani. `py_compile` prolazi za sve hookove i `eval_report.py`.
+- Svih 20 fixtura (bilo ih je 19): stdout prazan, izlazni kod 0.
+- Zaštita od kontaminacije drži: dnevnik ima 113 redaka prije i poslije pokretanja svih fixtura bez `--selftest`.
+- Nova fixtura pokriva sva četiri buga odjednom: `v=2`; `tools {"Read":2,"Write":1,"Bash":3,"SubagentHandback":1}` (dupli `id` izbačen); `files_written` s putanjom razriješenom kroz `cd` i bez `$S`; `files_read` odvojen; `tests_run=true` s `{"passed":269,"failed":1}` iz naredbe gdje je `ctest` iza 95-znakovnog prefiksa; `verdict="NIJE OK"` iz `SubagentHandback`.
+- Ponovna analiza stvarnih transkripata faze 5: storage-agent piše točno 7 datoteka u `src/index/`, a čita 4 iz `src/common/` i `include/lusql/`; test-agent piše točno `tests/unit/{value_key,hash_index,btree_index}_test.cpp` i ima `tests_run=true` s 64/0; engine-agent piše samo `CMakeLists.txt`.
+- `eval_report.py` nad granom `faza-5-indeksi`: 0 palih gateova (prije popravka 3). `--sve`, `--json` i `--agent` i dalje rade.
+
+**Otvoreno:**
+- Povijesni `v1` zapisi ostaju neocijenjeni (gateovi prikazani kao `—`).
+- Faza 5 nastavlja se na koracima 5.6 i 5.7.
+
+---

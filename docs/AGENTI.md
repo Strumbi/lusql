@@ -45,8 +45,23 @@ Dvije vrste podataka, namjerno odvojene: **sirovi zapisi** su gitignorirani i ra
 ## 3. Zapis
 
 `.claude/hooks/eval_capture.py` vezan je na `SubagentStart`, `SubagentStop` i `PostToolUse (Agent|Task)`.
-Mjeri **transkript, ne izvještaj** — alate, dirane datoteke, bash naredbe, je li test stvarno pokrenut,
-brojeve iz `ctest` izlaza, build, odbijene dozvole, tokene i završni sud.
+Mjeri **transkript, ne izvještaj** — alate, pisane i čitane datoteke, bash naredbe, je li test stvarno
+pokrenut, brojeve iz `ctest` izlaza, build, odbijene dozvole, tokene i završni sud.
+
+**Shema zapisa je `v2`** (`SCHEMA` u `_hooklib.py`). Što se promijenilo naspram `v1`:
+
+- **`files_written` i `files_read`** zamjenjuju `files_touched`. Pisanje su alati `Write`, `Edit`,
+  `MultiEdit`, `NotebookEdit`; čitanje `Read`, `NotebookRead`. Gateovi „područje", „memorija samo za
+  čitanje" i „ne dira `src/`" gledaju samo `files_written`, jer `areas.json` ne ograničava čitanje.
+- **Pisanje kroz shell se bilježi.** `bash_write_targets()` vadi putanje iz preusmjeravanja (`>`, `>>`),
+  `tee`, `sed -i`, `cp`/`mv`/`install` i `rm`/`touch`/`mkdir`, pa agent koji zaobiđe `Write` ne
+  ostaje nevidljiv. Relativne putanje razrješava naspram uvodnog `cd` u istoj naredbi; putanje s
+  neproširenim `$`, backtickom ili globom izbacuje, jer se ne mogu razriješiti.
+- **Naredba se prepoznaje nad punom naredbom**, a rezanje (`MAX_CMD_LEN` = 1200 znakova) je tek pri
+  spremanju. `compact_cmd()` prije prepoznavanja izbacuje tijelo heredoca (`<<EOF … EOF`), jer je to
+  sadržaj datoteke, a ne naredba; tekst unutar njega ne smije okinuti gate.
+- **Alati se broje po `id`-u** `tool_use` bloka (`walk_blocks` ulazi i u ugniježđene kopije istog bloka).
+- **Prozor čitanja transkripta** je 1 MiB (bilo 256 KiB).
 
 Četiri pravila koja se ne krše:
 
@@ -59,7 +74,8 @@ brojeve iz `ctest` izlaza, build, odbijene dozvole, tokene i završni sud.
 
 Zajedničke funkcije su u `.claude/hooks/_hooklib.py`. Samotest:
 `python3 .claude/hooks/eval_capture.py --selftest < .claude/hooks/tests/subagent_stop.json`
-(ispisuje na stderr, ne upisuje ništa). Fixtura ima deset.
+(ispisuje na stderr, ne upisuje ništa). Fixtura ima deset. Nova fixtura `subagent_stop_v2.json`
+(s `transcript-v2.jsonl`) pokriva sve gore navedene ispravke odjednom.
 
 ## 4. Ocjena
 
@@ -121,6 +137,21 @@ ima vlastiti samotest nad `.claude/hooks/tests/pretooluse_agent.json`.
 
 **Ostalo:**
 - Povijesni zapisi zadržavaju vrijednosti kakve su bile pri snimanju i ne prepisuju se.
+- **Zapisi `v1` se ne mogu naknadno popraviti** (podaci nisu snimljeni: čitanje i pisanje su bili
+  pomiješani, a naredba je rezana prije prepoznavanja). `eval_report.py` im zato ne ocjenjuje gateove
+  „područje", „memorija samo za čitanje", „ne dira `src/`" i „testovi pokrenuti" (potonji samo kad je
+  `tests_run` false). Prikazuje ih kao `—` s razlogom; preskočeni gate se uvijek ispisuje, jer bi
+  tiho izostavljen izgledao kao da je prošao.
+- **Kombinirana naredba bilježi samo testove.** Kad jedna naredba radi i build i testove
+  (`cmake --build … && ctest …`), postavlja se `tests_run`, a `build_ok` ostaje `null`: detekcija
+  builda je u `elif` grani. Namjerno: `ctest --output-on-failure` ispisuje tekst testova koji može
+  sadržavati `error:`, pa bi zajedničko prepoznavanje moglo lažno javiti „build javlja greške".
+  `null` znači „nije izmjereno" i gate „build prošao" se tada ne prikazuje.
+- **Pouka: gate koji griješi gori je od gatea kojeg nema**, jer pali gate blokira prihvaćanje koraka.
+  Prvim puštanjem petlje nad stvarnom fazom (faza 5) pala su tri gatea, a nijedan nije bio stvaran
+  problem u radu agenata, nego bug u mjerenju. Prva verzija detekcije pisanja kroz shell uvela je nove
+  lažne padove (relativna putanja nakon `cd`, neprošireni `$S`), uhvaćene tek na stvarnim
+  transkriptima. Nova detekcija zato mora biti provjerena na **stvarnim** transkriptima prije nego uđe.
 - `plan_step` je pogodak (prvi neoznačeni korak u `PLAN.md`); pouzdane su granice `step_checked`,
   pa se krugovi broje između njih, a ne po pogođenom koraku.
 - Nije potvrđeno zove li se alat za pokretanje subagenta `Agent` ili `Task`; matcher pokriva oba.
@@ -143,7 +174,7 @@ ima vlastiti samotest nad `.claude/hooks/tests/pretooluse_agent.json`.
 │   ├── format_cpp.py      clang-format nakon izmjene C++ datoteke
 │   ├── plan_progress.py   checkboxovi u PLAN.md + događaj step_checked
 │   ├── truncate_tests.py  skraćivanje izlaza testova
-│   └── tests/             19 fixtura + 2 uzorka transkripta
+│   └── tests/             20 fixtura + 3 uzorka transkripta
 ├── skills/            orkestrator, test-orkestrator, commit-orkestrator, eval, uci, allow-all
 ├── tools/
 │   └── eval_report.py gateovi i izvještaj, bez LLM-a

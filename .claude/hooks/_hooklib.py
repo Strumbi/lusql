@@ -10,7 +10,10 @@ import re
 import subprocess
 import time
 
-SCHEMA = 1
+# v2: files_touched (čitanje + pisanje pomiješani) zamijenjen je s files_written i
+# files_read; naredbe se prepoznaju prije rezanja. Zapisi v1 ostaju kakvi jesu, pa ih
+# eval_report.py čita kroz fallback i označava kao nepouzdane za gate "područje".
+SCHEMA = 2
 
 PHASE_RE = re.compile(r"^## Faza (\d+)\s*[—-]\s*(.*)$")
 SUB_RE = re.compile(r"^### (\d+[a-z])\.")
