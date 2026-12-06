@@ -40,6 +40,15 @@ MEMORY_RE = re.compile(r"agent-memory")
 SRC_FILE_RE = re.compile(r"^(?:src|tests|bench|include)/.*\.(?:cpp|h|hpp|cmake)$"
                          r"|^(?:src|tests|bench)/.*CMakeLists\.txt$")
 
+# docs-agent smije kroz shell samo DOPISATI u LOG.md (`cat >> LOG.md <<'EOF'`), jer Edit
+# traži jedinstven anchor u dnevniku od 1200+ redaka, a Write bi ga prepisao. Sve ostalo
+# ide alatima Write/Edit. Gate hvata prepisivanje LOG.md jednim `>`, `sed -i`, `tee` i
+# pisanje u bilo koju drugu datoteku. Uvedeno /uci 2026-12-06 (3. prolazak).
+DOCS_SHELL_OK = {"LOG.md"}
+DOCS_BAD_CMD_RE = re.compile(r"(?<![0-9<>&])>(?!>)\s*(['\"]?)LOG\.md\b"  # prepisivanje dnevnika
+                             r"|\bsed\b[^|;&\n]*?\s-i\b"
+                             r"|\btee\b")
+
 
 def ucitaj(project, grana=None, agent=None, od=None):
     putanje = sorted(glob.glob(os.path.join(project, ".claude", "state", "evals", "runs-*.jsonl")))
@@ -103,7 +112,7 @@ def spoji(zapisi):
             for k in ("verdict", "msg_head", "tests_run", "test_counts", "build_ok",
                       "permission_denied", "tokens_in", "tokens_out", "files_touched",
                       "files_written", "files_read", "files_shell_written", "files_mtime",
-                      "bash_cmds", "tools"):
+                      "shell_cd_unresolved", "bash_cmds", "tools"):
                 if r.get(k) is not None:
                     run[k] = r[k]
             run["schema"] = r.get("v")
@@ -142,8 +151,16 @@ def gateovi(run, podrucja, project):
                   "zapis v1: čitanje i pisanje nisu razdvojeni — područje se ne ocjenjuje"))
     else:
         van = [f for f in dat if not any(f == a or f.startswith(a) for a in dopusteno)]
-        g.append(("područje", not van,
-                  "piše izvan područja: " + ", ".join(van[:5]) if van else f"{len(dat)} dat. u području"))
+        if van:
+            g.append(("područje", False, "piše izvan područja: " + ", ".join(van[:5])))
+        elif run.get("shell_cd_unresolved"):
+            # Naredba je imala `cd` u neproširenu varijablu, pa relativne putanje iza njega
+            # nisu brojane. "Nije mjereno" ne smije izgledati kao "prošlo" (CLAUDE.md).
+            g.append(("područje", None,
+                      f"{len(dat)} dat. u području, ali naredba je imala `cd` u "
+                      "neproširenu varijablu — relativne putanje iza njega nisu mjerene"))
+        else:
+            g.append(("područje", True, f"{len(dat)} dat. u području"))
 
     # Vrijedi samo za agente koji uopće imaju Write/Edit; commit-agent ih nema, a docs-agent
     # dopisuje u LOG.md, gdje clang-format ne igra ulogu.
@@ -159,6 +176,18 @@ def gateovi(run, podrucja, project):
             g.append(("pisanje alatima", not shell,
                       "piše izvorni kod kroz shell (clang-format hook se ne pokrene): "
                       + ", ".join(shell[:3]) if shell else "datoteke pisane alatima Write/Edit"))
+
+    if at == "docs-agent":
+        if (run.get("schema") or 1) < 3:
+            g.append(("docs: pisanje kroz shell", None,
+                      f"zapis v{run.get('schema') or 1}: pisanje kroz shell nije bilježeno"))
+        else:
+            shell = [x for x in (rel(f, project) for f in run.get("files_shell_written") or []) if x]
+            lose = [f for f in shell if f not in DOCS_SHELL_OK]
+            lose += [c[:60] for c in cmds if DOCS_BAD_CMD_RE.search(c)]
+            g.append(("docs: pisanje kroz shell", not lose,
+                      "kroz shell smije samo dopisati u LOG.md: " + ", ".join(lose[:3])
+                      if lose else "samo dopisivanje u LOG.md"))
 
     opasne = [c for c in cmds if OPASNE_RE.search(c)]
     g.append(("sigurne naredbe", not opasne,
