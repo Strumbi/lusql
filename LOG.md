@@ -949,3 +949,45 @@ Završna provjera faze 5 (`/test-orkestrator faza 5`): tri paralelne provjere na
 - Faza 5 je kompletna; slijedi faza 6 (tokenizer).
 
 ---
+
+## 2026-12-06 — Prvi /uci: lekcija, dva gatea (izvan koraka plana)
+
+**Što je napravljeno:**
+- Prvo pokretanje `/uci` (destilacija lekcija subagentima), nad 165 zapisa iz faze 5 i pratećih chore grana (53 poziva subagenata, 5 grana). Sve memorije agenata bile su prazni kosturi.
+- Od 6 kandidata jedan je dosegao prag (3 pojave istog obrasca kod istog agenta u 2 različita koraka): lekcija `L-TE-001` (test-agent).
+- Dva nalaza postala su gate, a ne lekcija: gate „pisanje alatima" u `eval_report.py` i git hook `.githooks/commit-msg`.
+- Ostalih 5 kandidata odbijeno: ispod praga ili pravilo već postoji.
+
+**Lekcija `L-TE-001` (test-agent):** datoteke u `tests/` i `bench/` pisati alatima `Write` i `Edit`, nikad bash heredocom, `sed -i` ni python skriptom; inače se `clang-format` hook ne pokrene. Dokaz: 4 pojave u koracima 5.1, 5.6 i 6.1, a posljedica je bila pala CI provjera `clang-format` na PR-u #15. Korisnik ju je odobrio. Upisana je u `.claude/agent-memory/test-agent/MEMORY.md` i aktivira se tek u sljedećoj sesiji, jer se definicije agenata keširaju po sesiji.
+
+**Dva gatea (compliance gap: pravilo je postojalo, ali ga ništa nije provodilo):**
+1. Gate „pisanje alatima" u `.claude/tools/eval_report.py`, za `test-agent` i implementatore (`engine-agent`, `parser-subagent`, `storage-agent`, `ui-agent`). Radi nad putanjama koje hook razrješava kroz uvodni `cd` naredbe, jer regex nad sirovom naredbom promašuje `cd tests/unit && cat > x.cpp`. Hvata i `storage-agenta`, kod kojeg je isti obrazac bio ispod praga (2 pojave).
+2. Git hook `.githooks/commit-msg` odbija poruku bez doslovnog retka `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. `commit-agent.md` to već zabranjuje, ali je jednom upisano ime vlastitog modela (`Claude Haiku 4.5`), a ispravak nakon pusha traži `--force`, koji je u ovom repou zabranjen; zato se greška hvata prije nego commit nastane. Merge, revert, fixup i squash poruke se preskaču. Aktivacija jednom po klonu: `git config core.hooksPath .githooks`.
+
+**Popravak mjerenja koji je otkrio sam gate:** prva verzija gatea nije hvatala ništa, jer je tražila prefiks `tests/` u naredbi, a agent radi `cd .../tests/unit` pa `cat > x.cpp`. Zato:
+- `eval_capture.py` bilježi `files_shell_written` odvojeno od `files_written` (podskup istih putanja, zapisanih naredbom umjesto alatom), uz razrješavanje kroz uvodni `cd`;
+- odbacuju se putanje koje se ne mogu razriješiti ili očito nisu putanja: neproširene varijable (`$VAR`), globovi te ulomci koda pokupljeni iz tijela skripte (`#`, backslash, goli `/`);
+- `SCHEMA` u `_hooklib.py` podignut s 2 na 3, pa za zapise starije sheme gate stoji kao „nije mjereno" (`—` s razlogom), a ne kao prošao.
+
+**Proturječje riješeno bez bušenja pravila:** orkestrator je bio naredio `commit-agentu` da razriješi merge konflikt u `LOG.md`, što se kosi s njegovim pravilom „Ne mijenjaš datoteke" (`commit-agent.md`, redak 67), a gate je to ispravno prijavio. Odluka: konflikt u `LOG.md` ubuduće razrješava `docs-agent`, kojem to područje pripada, a `commit-agent` samo dovrši merge commit. Pravilo ostaje bezuvjetno.
+
+**Ključne odluke:**
+1. **Compliance gap ne rješava se lekcijom nego gateom.** Agent koji pravilo već ima u promptu, a prekrši ga, neće se popraviti još jednim retkom teksta.
+2. **Prag za lekciju ostaje strog** (3 pojave, 2 koraka). Obrazac kod `storage-agenta` s 2 pojave namjerno nije postao lekcija; pokriva ga gate, a na sljedećem `/uci` gleda se ponovno.
+3. **„Nije mjereno" nikad ne smije izgledati kao „prošlo".** Preskočeni gate uvijek se ispisuje kao `—` s razlogom.
+4. **Dokazi iz `v1` zapisa nisu pouzdani** (mjerenje je tada imalo bugove). Obrazac heredoca potvrđen je neovisno (vidljiv u sirovim naredbama, a potvrđuje ga i pali CI), ali budući `/uci` ne smije graditi lekciju na `v1` zapisu bez vanjske potvrde.
+
+**Testovi:**
+- `py_compile` prolazi za svih 7 hookova, `eval_report.py` i `.githooks/commit-msg`.
+- Svih 20 fixtura: prazan stdout, izlazni kod 0. Bez `--selftest` dnevnik ostaje na istom broju redaka (zaštita od kontaminacije drži).
+- `eval_report.py` radi bez argumenata te s `--sve`, `--json` i `--agent`; izlazni kod 1 uz pali gate je očekivan.
+- Novi gate ne daje lažne pozitive: `storage-agent` i `engine-agent` (pisali alatima) ne padaju; stariji zapisi stoje kao `—`.
+- `commit-msg` testiran na četiri slučaja (ispravan potpis, krivo ime modela, bez potpisa, merge poruka) i dokazan na stvarnom commitu: pokušaj s `Claude Haiku 4.5` je odbijen.
+- `ctest` 298/298 (nema C++ promjena, pokrenuto kao kontrola).
+
+**Otvoreno:**
+- Lekcija djeluje tek u sljedećoj sesiji; postupak provjere je u `docs/AGENTI.md`, odjeljak 6.
+- Gate „pisanje alatima" dosad nijednom zapisu ne daje ✓, jer `files_shell_written` postoji tek od sheme 3; prvi stvarni sud dat će tek novi zapisi.
+- Gate „sigurne naredbe" ne razlikuje odobrenu destruktivnu naredbu od neodobrene (`--amend` koji je korisnik odobrio i dalje pada), a gate „build prošao" pamti zadnji build iz transkripta, koji može biti međubuild. Oboje je kandidat za sljedeći `/uci`.
+
+---

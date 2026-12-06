@@ -87,8 +87,8 @@ Rad subagenata se mjeri. `.claude/hooks/eval_capture.py` je na `SubagentStart`, 
 
 Analiza je odvojena od zapisa: `.claude/tools/eval_report.py` (skill `/eval`) spaja zapise po
 `agent_id` i primjenjuje **determinističke gateove** — izlazak iz područja definiranih u
-`.claude/evals/areas.json`, destruktivne git naredbe, **pisanje izvornog koda kroz shell** umjesto
-alatima `Write`/`Edit` (tada se `format_cpp.py` ne pokrene i CI `clang-format` padne),
+`.claude/evals/areas.json`, destruktivne git naredbe, **pisanje izvora i build datoteka kroz shell**
+umjesto alatima `Write`/`Edit` (tada se `format_cpp.py` ne pokrene i CI `clang-format` padne),
 `test-agent` koji nije pokrenuo testove,
 pali testovi. Bez ijednog LLM poziva. Pali gate znači NIJE PRIHVAĆENO bez obzira na agentov izvještaj.
 
