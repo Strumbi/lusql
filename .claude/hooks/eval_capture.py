@@ -40,10 +40,11 @@ MAX_FILES = 60
 MAX_CMDS = 40
 MAX_CMD_LEN = 200
 
-NOT_OK_RE = re.compile(r"\bNIJE OK\b")
-OK_RE = re.compile(r"\bOK\b")
+VERDICT_RE = re.compile(r"\bNIJE OK\b|\bOK\b")
 TEST_CMD_RE = re.compile(r"(^|[\s/])(ctest|lusql_tests|lusql_bench|run_golden(\.sh|\.py)?)(\s|$)"
-                         r"|\bmake\s+(test|check|golden)\b|--target\s+(test|check|golden)\b")
+                         r"|\bmake\s+(test|check|golden)\b|--target\s+(test|check|golden)\b"
+                         # testovi hookova: za promjene u .claude/ ovo JESU testovi
+                         r"|--selftest\b|\bpy_compile\b")
 BUILD_CMD_RE = re.compile(r"\bcmake\s+--build\b|\bninja\b|\bmake\b(?!\s+(test|check|golden)\b)")
 CTEST_RE = re.compile(r"(\d+)% tests passed,\s*(\d+) tests? failed out of\s*(\d+)")
 GTEST_PASS_RE = re.compile(r"\[\s*PASSED\s*\]\s*(\d+) test")
@@ -95,7 +96,7 @@ def scan_transcript(path):
     za razliku od onoga što tvrdi u izvještaju."""
     m = {"tools": {}, "files_touched": [], "bash_cmds": [], "tests_run": False,
          "test_counts": None, "build_ok": None, "permission_denied": 0,
-         "tokens_in": None, "tokens_out": None, "last_text": None,
+         "tokens_in": None, "tokens_out": None, "last_text": None, "handback": None,
          "transcript_bytes": None, "transcript_truncated": None}
     if not path or not os.path.isfile(path):
         return m
@@ -143,6 +144,9 @@ def scan_transcript(path):
         name = u.get("name") or "?"
         m["tools"][name] = m["tools"].get(name, 0) + 1
         inp = u.get("input") if isinstance(u.get("input"), dict) else {}
+        if name == "SubagentHandback":
+            # Završni izvještaj agenta ide kroz ovaj alat, a ne kao tekst poruke.
+            m["handback"] = inp.get("message") or m["handback"]
         fp = inp.get("file_path") or inp.get("notebook_path")
         if fp and fp not in files:
             files.append(fp)
@@ -174,12 +178,17 @@ def scan_transcript(path):
 
 
 def verdict_of(msg):
-    """Sud test-agenta (OK / NIJE OK) iz zadnje poruke — jedino mjesto gdje je strukturiran.
-    "NIJE OK" uvijek pobjeđuje, gdje god u poruci stajalo (konzervativno čitanje)."""
-    msg = msg or ""
-    if NOT_OK_RE.search(msg):
-        return "NIJE OK"
-    return "OK" if OK_RE.search(msg) else None
+    """Sud test-agenta (OK / NIJE OK) iz završne poruke — jedino mjesto gdje je strukturiran.
+
+    Vrijedi ZADNJE pojavljivanje, jer agenti po dogovoru završavaju izvještaj sudom.
+    Ranije pravilo "NIJE OK pobjeđuje bilo gdje" bilo je prestrogo i izmjereno krivo:
+    izvještaj koji u tablici nalaza spominje obje vrijednosti kao testne podatke
+    dobivao bi "NIJE OK" iako završava s "OK". U alternaciji "NIJE OK" stoji prvi,
+    pa se "OK" unutar njega ne broji zasebno."""
+    zadnji = None
+    for zadnji in VERDICT_RE.finditer(msg or ""):
+        pass
+    return zadnji.group(0) if zadnji else None
 
 
 def build_record(data, project):
@@ -199,13 +208,16 @@ def build_record(data, project):
         if agent_type in META_AGENTS:
             return None
         transcript = data.get("agent_transcript_path")
-        if not agent_type and not transcript:
-            return None  # šum: ugniježđeni/interni agent bez identiteta i bez transkripta
+        if not agent_type and not (transcript and os.path.isfile(transcript)):
+            return None  # šum: interni agent bez identiteta i bez stvarnog transkripta
         rec = base_record(data, "agent_stop", project)
         scan = scan_transcript(transcript)
-        # Agent koji završi preko SubagentHandback ostavlja prazan last_assistant_message,
-        # pa je završni tekst iz transkripta jedini izvor suda OK / NIJE OK.
-        msg = data.get("last_assistant_message") or scan.pop("last_text", None) or ""
+        # Redoslijed izvora završne poruke, od najpouzdanijeg: izravna poruka; zatim
+        # SubagentHandback (agent koji preda izvještaj njime ostavlja praznu poruku);
+        # tek na kraju zadnji tekstualni blok, koji može biti usputna rečenica.
+        msg = (data.get("last_assistant_message") or scan.pop("handback", None)
+               or scan.pop("last_text", None) or "")
+        scan.pop("handback", None)
         scan.pop("last_text", None)
         rec.update({"agent_type": agent_type, "msg_head": msg[:400],
                     "verdict": verdict_of(msg), "transcript": transcript})

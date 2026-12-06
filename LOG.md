@@ -692,3 +692,41 @@ Prva verzija pisana je prema dokumentaciji; vlastiti zapisi pokazali su tri kriv
 - Build i test naredbe nisu na `allow` listi, pa odbijena dozvola u zapisu izgleda kao agentov neuspjeh; metrike trajanja moraju izbaciti runove s `permission_denied > 0`.
 
 ---
+
+## 2026-12-06 — Deterministički gateovi eval petlje (izvan koraka plana)
+
+Korak 2 eval petlje; korak 1 je unos „Sloj zapisa eval petlje".
+
+**Što je napravljeno:**
+- `.claude/evals/areas.json`: područja pisanja po agentu, izvedena iz „Tvoje područje" u `.claude/agents/*.md` i iz strukture repozitorija u `PLAN.md`. Čitanje nije ograničeno. `commit-agent` ima praznu listu, jer radi samo git operacije.
+- `.claude/tools/eval_report.py`: spaja zapise po `agent_id` u runove (jedan poziv subagenta) i primjenjuje determinističke gateove, bez LLM poziva. Opcije `--sve`, `--grana`, `--agent`, `--od`, `--json`; izlazni kod 1 ako je neki gate pao (za kasniji CI).
+- Gateovi: područje, sigurne naredbe (`--amend`, `--force`, `reset --hard`, `rebase`, `branch -D`), memorija samo za čitanje (priprema za korak 3). Za `test-agent` još „testovi pokrenuti", „ne dira src/" i „bez regeneracije goldena". Uz to „testovi zeleni" i „build prošao" kad u zapisu postoje brojevi.
+- `.claude/skills/eval/SKILL.md`: skill `/eval` pokreće skriptu i tumači izlaz; ništa ne mijenja.
+- `CLAUDE.md`: dopunjen odjeljak „Eval petlja".
+- `.claude/hooks/eval_capture.py`: četiri ispravke (niže); `.claude/hooks/tests/`: s 8 na 10 fixtura.
+
+**Ključne odluke i zašto:**
+- Gateovi su odvojeni od ocjene: gate je boolean dokaziv iz transkripta, gita i datoteka, a pali gate znači „NIJE PRIHVAĆENO" bez obzira na tvrdnje agenta. Ocjenu kvalitete radit će `eval-agent` u kasnijem koraku, samo za ono što gate ne vidi.
+- Analiza je odvojena od zapisa: hook ostaje glup snimač, a sve računanje (npr. izlazak iz područja) je u `eval_report.py`, jer tek tu postoji `areas.json`.
+- Ponovljeni pozivi istog agenta prikazuju se kao signal, ne kao ocjena: pošten rad u dva prolaza izgleda isto kao popravak.
+- Runovi s odbijenim dozvolama imaju nemjerodavno trajanje: `cmake --build` i `ctest` nisu na `allow` listi, pa odbijena dozvola izgleda kao agentov neuspjeh.
+
+**Četiri ispravke otkrivene na stvarnim podacima** (dvije su bugovi u samoj eval petlji):
+1. Završni izvještaj ne dolazi kao tekst: agent koji preda izvještaj alatom `SubagentHandback` ostavlja prazan `last_assistant_message`, a izvještaj je u `SubagentHandback.input.message`. Redoslijed izvora: izravna poruka, handback, zadnji tekstualni blok (može biti usputna rečenica).
+2. Fantomski zapisi: tri zapisa imala su prazan `agent_type` i nepostojeći transkript; takav zapis se sada preskače.
+3. Gate „testovi pokrenuti" lažno je okidao na promjenama u `.claude/`, gdje su testovi `--selftest` i `py_compile`, a ne `ctest`; prepoznavanje testnih naredbi prošireno je na oba.
+4. Sud OK / NIJE OK bio je prestrog: „NIJE OK pobjeđuje gdje god se pojavi" davalo je krivi sud izvještaju koji obje vrijednosti spominje u tablici nalaza, a završava s `**OK**`. Novo pravilo: vrijedi zadnje pojavljivanje, jer agenti po dogovoru završavaju sudom. Dodana regresijska fixtura.
+
+**Testovi:**
+- Nema C++ promjena, pa build i `ctest` nisu pokretani.
+- `py_compile` prolazi za sve hookove i `eval_report.py`.
+- Svih 10 fixtura: stdout prazan i izlazni kod 0, uključujući neispravan JSON i dva slučaja koja se preskaču.
+- Istinitosna tablica suda: pet slučajeva, uključujući izvještaj koji spominje obje vrijednosti a završava s `OK`; ispravka provjerena i na stvarnom transkriptu koji je dao krivi sud.
+- Gate „područje" na izmišljenim zapisima: `commit-agent` koji piše datoteku pada, `storage-agent` u `src/engine/` pada, u `src/storage/` prolazi.
+
+**Otvoreno:**
+- Preostaju četiri koraka: kanal za lekcije (`memory: project`), `eval-agent` kao LLM sudac, `learn-agent` sa skillom `/uci`, te `docs/AGENTI.md`.
+- Povijesni zapisi snimljeni prije ispravki zadržavaju stare vrijednosti (`tests_run`, sud); izvještaj ih prikazuje kakvi jesu i ne prepisuju se.
+- `areas.json` pokriva ciljnu strukturu iz `PLAN.md`; direktoriji budućih faza (`src/sql/`, `src/analyzer/`, `src/planner/`, `src/executor/`, `src/engine/`, `src/index/`, `src/ui/`) upisani su unaprijed.
+
+---
