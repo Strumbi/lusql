@@ -82,8 +82,14 @@ HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1\n.*?\n\s*\2\b", re.S)
 
 # Pisanje kroz shell (heredoc, preusmjeravanje, sed -i, tee, cp/mv). Bez ovoga je
 # gate "područje" slijep za agenta koji datoteke piše bashom umjesto alatom Write.
-# Uvodni `cd <dir>` naredbe — baza za razrješavanje relativnih putanja.
-LEADING_CD_RE = re.compile(r"cd\s+(['\"])(.+?)\1|cd\s+(\S+)")
+# SVAKI `cd` u naredbi, ne samo uvodni: baza za razrješavanje relativnih putanja
+# mijenja se kroz naredbu. `cd "<repo>" && … ; cd "$S" && … > out3.txt` je inače
+# pripisivao out3.txt repozitoriju (izmjereno na parser-subagentu, korak 7.2).
+CD_RE = re.compile(r"(?:^|[;&|]\s*|\n\s*)cd\s+(?:(['\"])(.+?)\1|(\S+))")
+
+# `sh -c "…"` izvršava sadržaj navodnika kao naredbu, pa se preusmjeravanje unutar
+# njih mora i dalje brojati — inače bi `bash -c "echo x > src/a.cpp"` bio slijepa točka.
+SHELL_C_RE = re.compile(r"\b(?:sh|bash|zsh|dash|ksh)\s+(?:-\S+\s+)*-c\b")
 
 BASH_WRITE_RES = (
     re.compile(r"(?<![0-9<>&])>>?\s*(?!&)(['\"]?)([^\s'\"|;&)<>]+)\1"),
@@ -110,24 +116,71 @@ def compact_cmd(cmd):
     return HEREDOC_RE.sub(lambda m: f"<<{m.group(2)} …{m.group(2)}", cmd or "")
 
 
-def bash_targets(cmd, regexes):
-    """Putanje koje naredba dira, prema zadanom skupu regexa.
+def quoted_spans(s):
+    """[(poč, kraj)] rasponi UNUTAR navodnika.
 
-    Relativna putanja se razrješava naspram uvodnog `cd`, jer agenti naredbu gotovo
-    uvijek počinju s `cd "<repo>" && ...`. Bez toga je `cd tests && cat > unit/x.cpp`
-    izgledalo kao pisanje u `unit/`, dakle lažno izvan područja test-agenta.
+    `>` ondje je tekst, a ne preusmjeravanje: `grep -n "std::vector<Assignment> as" f`
+    bilježio se kao pisanje u datoteku `as` (izmjereno na parser-subagentu, korak 7.1).
+    Cilj u navodnicima (`> "ime datoteke"`) i dalje se hvata, jer `>` stoji IZVAN para."""
+    spans, i, n = [], 0, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c in "'\"":
+            j = i + 1
+            while j < n:
+                if c == '"' and s[j] == "\\":
+                    j += 2
+                    continue
+                if s[j] == c:
+                    break
+                j += 1
+            if j >= n:  # nezatvoren navodnik — dalje se ne može pouzdano odrediti
+                break
+            spans.append((i + 1, j))
+            i = j + 1
+            continue
+        i += 1
+    return spans
+
+
+def cd_marks(cmd):
+    """[(pozicija, baza, nerazriješen)] nakon svakog `cd` u naredbi."""
+    marks, base, unres = [], None, False
+    for m in CD_RE.finditer(cmd):
+        t = m.group(2) or m.group(3)
+        if not t:
+            continue
+        if any(ch in t for ch in "$`*?"):
+            base, unres = None, True
+        elif os.path.isabs(t):
+            base, unres = os.path.normpath(t), False
+        else:
+            base, unres = (os.path.normpath(os.path.join(base, t)) if base else t), False
+        marks.append((m.end(), base, unres))
+    return marks
+
+
+def bash_targets(cmd, regexes):
+    """(putanje, nepouzdano) — putanje koje naredba dira, prema zadanom skupu regexa.
+
+    Relativna putanja se razrješava naspram ZADNJEG `cd` koji joj prethodi, jer agenti
+    u istoj naredbi znaju prijeći iz repoa u scratchpad. Ako je cilj tog `cd`-a
+    neproširen (`cd "$S"`), relativne putanje iza njega se NE broje i vraća se
+    nepouzdano=True: tiho pripisivanje repozitoriju davalo je lažne padove gatea.
 
     Putanje s neproširenim `$`, backtickom ili globom se izbacuju: ne mogu se razriješiti,
     a zabilježene bi proizvele zajamčen lažni pad (izmjereno na `$S/index`)."""
-    base = None
-    mcd = LEADING_CD_RE.match(cmd.lstrip())
-    if mcd:
-        base = mcd.group(2) or mcd.group(3)
-        if base and any(ch in base for ch in "$`*?"):
-            base = None
-    out = []
+    marks = cd_marks(cmd)
+    # Unutar `sh -c "…"` navodnici su omot naredbe, pa se njihov sadržaj mora ocjenjivati.
+    spans = [] if SHELL_C_RE.search(cmd) else quoted_spans(cmd)
+    out, nepouzdano = [], False
     for rx in regexes:
         for m in rx.finditer(cmd):
+            if any(a <= m.start() < b for a, b in spans):
+                continue
             p = m.group(2)
             if not p or p.startswith("-"):
                 continue
@@ -138,20 +191,30 @@ def bash_targets(cmd, regexes):
             # Uređaji nisu datoteke repoa: `2>/dev/null` je preusmjeravanje, ne pisanje.
             if p.startswith("/dev/"):
                 continue
-            if not os.path.isabs(p) and base:
-                p = os.path.normpath(os.path.join(base, p))
+            if not os.path.isabs(p):
+                base, unres = None, False
+                for end, b, u in marks:
+                    if end <= m.start():
+                        base, unres = b, u
+                    else:
+                        break
+                if unres:
+                    nepouzdano = True
+                    continue
+                if base:
+                    p = os.path.normpath(os.path.join(base, p))
             if p not in out:
                 out.append(p)
-    return out
+    return out, nepouzdano
 
 
 def bash_write_targets(cmd):
-    """Putanje u koje naredba piše (sadržaj)."""
+    """(putanje, nepouzdano) u koje naredba piše (sadržaj)."""
     return bash_targets(cmd, BASH_WRITE_RES)
 
 
 def bash_mtime_targets(cmd):
-    """Putanje kojima naredba mijenja samo mtime (`touch`). Gate ih ne ocjenjuje."""
+    """(putanje, nepouzdano) kojima naredba mijenja samo mtime (`touch`). Gate ih ne ocjenjuje."""
     return bash_targets(cmd, BASH_MTIME_RES)
 
 
@@ -194,7 +257,7 @@ def scan_transcript(path):
     """Mjerenja iz transkripta subagenta — ono što je agent STVARNO radio,
     za razliku od onoga što tvrdi u izvještaju."""
     m = {"tools": {}, "files_written": [], "files_read": [], "files_shell_written": [],
-         "files_mtime": [], "bash_cmds": [], "tests_run": False,
+         "files_mtime": [], "shell_cd_unresolved": False, "bash_cmds": [], "tests_run": False,
          "test_counts": None, "build_ok": None, "permission_denied": 0,
          "tokens_in": None, "tokens_out": None, "last_text": None, "handback": None,
          "transcript_bytes": None, "transcript_truncated": None}
@@ -269,12 +332,18 @@ def scan_transcript(path):
             cmd = compact_cmd(inp.get("command") or "")
             if cmd:
                 cmds.append(cmd[:MAX_CMD_LEN])
-                for p in bash_write_targets(cmd):
+                paths, nepouzdano = bash_write_targets(cmd)
+                if nepouzdano:
+                    m["shell_cd_unresolved"] = True
+                for p in paths:
                     if p not in written:
                         written.append(p)
                     if p not in shell:
                         shell.append(p)
-                for p in bash_mtime_targets(cmd):
+                tpaths, tnepouzdano = bash_mtime_targets(cmd)
+                if tnepouzdano:
+                    m["shell_cd_unresolved"] = True
+                for p in tpaths:
                     if p not in mtime:
                         mtime.append(p)
             out = results.get(u.get("id"), "")
