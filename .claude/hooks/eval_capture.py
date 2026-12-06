@@ -12,6 +12,15 @@ Izmjereno na stvarnim zapisima, ne pretpostavljeno:
     još nema tokene → tokeni se zbrajaju iz `usage` blokova transkripta na SubagentStop.
   - Agent koji završi preko `SubagentHandback` ostavlja prazan `last_assistant_message`
     → sud OK / NIJE OK se tada vadi iz završnog teksta u transkriptu.
+  - (v2, mjereno na fazi 5) `Read` je ulazio u isti popis kao `Write`, pa je gate
+    "područje" padao agentu koji je datoteku samo pročitao → files_written / files_read.
+  - (v2) Naredba se rezala na 200 znakova PRIJE prepoznavanja. Prefiks `cd "<repo>" && `
+    troši ~95 znakova, pa su `ctest` i destruktivne git naredbe iza njega bili nevidljivi.
+    Izmjereno: naredba od 18 944 znaka (heredoc + ctest) davala je tests_run=false.
+  - (v2) Agent koji piše bashom (heredoc, `>`, `sed -i`) nije ostavljao nijedan trag
+    u popisu datoteka → bash_write_targets().
+  - (v2) Isti tool_use pojavljuje se više puta u strukturi → dedupliciranje po id-u;
+    prije toga su brojevi alata bili dvostruki.
 
 Nepregovaračka pravila (vidi plan eval petlje):
   1. Uvijek izlazi s 0 — exit 2 na SubagentStop blokirao bi subagenta.
@@ -35,10 +44,20 @@ from _hooklib import append_event, base_record  # noqa: E402
 META_AGENTS = {"eval-agent", "learn-agent"}
 AGENT_TOOLS = {"agent", "task"}
 
-TAIL_BYTES = 256 * 1024
+# 256 KiB je odrezalo stvarni transkript od 345 KiB i izgubilo rane izmjene datoteka.
+TAIL_BYTES = 1024 * 1024
 MAX_FILES = 60
 MAX_CMDS = 40
-MAX_CMD_LEN = 200
+# Naredba se reže TEK pri spremanju, nikad prije prepoznavanja (vidi compact_cmd).
+# Prefiks `cd "<repo>" && ...` sam troši ~95 znakova, pa je stari limit od 200 skrivao
+# `ctest` i destruktivne git naredbe iza dužeg prefiksa.
+MAX_CMD_LEN = 1200
+
+# Alati koji PIŠU i alati koji ČITAJU se ne smiju miješati: areas.json ograničava
+# samo pisanje. Dok je `Read` ulazio u isti popis, gate "područje" je padao na
+# agentu koji je datoteku samo pročitao.
+WRITE_TOOLS = {"write", "edit", "multiedit", "notebookedit"}
+READ_TOOLS = {"read", "notebookread"}
 
 VERDICT_RE = re.compile(r"\bNIJE OK\b|\bOK\b")
 TEST_CMD_RE = re.compile(r"(^|[\s/])(ctest|lusql_tests|lusql_bench|run_golden(\.sh|\.py)?)(\s|$)"
@@ -54,6 +73,63 @@ DENIED_RE = re.compile(
     r"(?i)user (doesn't|does not) want to (proceed|take this action)"
     r"|requested permissions to use|permission to use .{0,40}(denied|rejected)"
     r"|tool use was (rejected|denied)")
+
+
+# Tijelo heredoca je SADRŽAJ datoteke, a ne naredba: agent koji testnu datoteku piše
+# heredocom znao je dati naredbu od 19 000 znakova u kojoj je `ctest` tek na kraju.
+# Tijelo se zato izbacuje prije prepoznavanja, pa ostanu samo naredbe.
+HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1\n.*?\n\s*\2\b", re.S)
+
+# Pisanje kroz shell (heredoc, preusmjeravanje, sed -i, tee, cp/mv). Bez ovoga je
+# gate "područje" slijep za agenta koji datoteke piše bashom umjesto alatom Write.
+# Uvodni `cd <dir>` naredbe — baza za razrješavanje relativnih putanja.
+LEADING_CD_RE = re.compile(r"cd\s+(['\"])(.+?)\1|cd\s+(\S+)")
+
+BASH_WRITE_RES = (
+    re.compile(r"(?<![0-9<>&])>>?\s*(?!&)(['\"]?)([^\s'\"|;&)<>]+)\1"),
+    re.compile(r"\btee\s+(?:-a\s+)?(['\"]?)([^\s'\"|;&]+)\1"),
+    re.compile(r"\bsed\b[^|;&\n]*?\s-i\b[^|;&\n]*?\s(['\"]?)([^\s'\"|;&]+)\1\s*(?:[|;&\n]|$)"),
+    re.compile(r"\b(?:cp|mv|install)\s+(?:-\S+\s+)*\S+\s+(['\"]?)([^\s'\"|;&]+)\1"),
+    re.compile(r"\b(?:rm|touch|mkdir)\s+(?:-\S+\s+)*(['\"]?)([^\s'\"|;&]+)\1"),
+)
+
+
+def compact_cmd(cmd):
+    """Naredba bez tijela heredoca — ono je sadržaj datoteke, ne naredba.
+
+    Prepoznavanje (testovi, build, destruktivne naredbe, pisanje) radi se nad OVIM
+    nizom, a rezanje na MAX_CMD_LEN tek pri spremanju."""
+    return HEREDOC_RE.sub(lambda m: f"<<{m.group(2)} …{m.group(2)}", cmd or "")
+
+
+def bash_write_targets(cmd):
+    """Putanje u koje naredba piše.
+
+    Relativna putanja se razrješava naspram uvodnog `cd`, jer agenti naredbu gotovo
+    uvijek počinju s `cd "<repo>" && ...`. Bez toga je `cd tests && cat > unit/x.cpp`
+    izgledalo kao pisanje u `unit/`, dakle lažno izvan područja test-agenta.
+
+    Putanje s neproširenim `$`, backtickom ili globom se izbacuju: ne mogu se razriješiti,
+    a zabilježene bi proizvele zajamčen lažni pad (izmjereno na `$S/index`)."""
+    base = None
+    mcd = LEADING_CD_RE.match(cmd.lstrip())
+    if mcd:
+        base = mcd.group(2) or mcd.group(3)
+        if base and any(ch in base for ch in "$`*?"):
+            base = None
+    out = []
+    for rx in BASH_WRITE_RES:
+        for m in rx.finditer(cmd):
+            p = m.group(2)
+            if not p or p.startswith("-"):
+                continue
+            if any(ch in p for ch in "$`*?"):
+                continue
+            if not os.path.isabs(p) and base:
+                p = os.path.normpath(os.path.join(base, p))
+            if p not in out:
+                out.append(p)
+    return out
 
 
 def walk_blocks(obj, out):
@@ -94,7 +170,7 @@ def read_tail(path):
 def scan_transcript(path):
     """Mjerenja iz transkripta subagenta — ono što je agent STVARNO radio,
     za razliku od onoga što tvrdi u izvještaju."""
-    m = {"tools": {}, "files_touched": [], "bash_cmds": [], "tests_run": False,
+    m = {"tools": {}, "files_written": [], "files_read": [], "bash_cmds": [], "tests_run": False,
          "test_counts": None, "build_ok": None, "permission_denied": 0,
          "tokens_in": None, "tokens_out": None, "last_text": None, "handback": None,
          "transcript_bytes": None, "transcript_truncated": None}
@@ -107,7 +183,7 @@ def scan_transcript(path):
     m["transcript_bytes"] = size
     m["transcript_truncated"] = truncated
 
-    uses, results = [], {}
+    uses, results, seen_uses = [], {}, set()
     tin = tout = 0
     for line in lines:
         line = line.strip()
@@ -121,6 +197,14 @@ def scan_transcript(path):
         walk_blocks(obj, blocks)
         for b in blocks:
             if b.get("type") == "tool_use":
+                # Isti tool_use zna se pojaviti više puta u strukturi (walk_blocks ulazi
+                # i u ugniježđene kopije), pa se broji po id-u. Bez toga su brojevi
+                # alata bili napuhani — izmjereno 10 umjesto stvarnih 5 Bash poziva.
+                uid = b.get("id")
+                if uid is not None:
+                    if uid in seen_uses:
+                        continue
+                    seen_uses.add(uid)
                 uses.append(b)
             else:
                 tid = b.get("tool_use_id")
@@ -139,7 +223,7 @@ def scan_transcript(path):
     if tin or tout:
         m["tokens_in"], m["tokens_out"] = tin, tout
 
-    files, cmds = [], []
+    written, read, cmds = [], [], []
     for u in uses:
         name = u.get("name") or "?"
         m["tools"][name] = m["tools"].get(name, 0) + 1
@@ -148,12 +232,20 @@ def scan_transcript(path):
             # Završni izvještaj agenta ide kroz ovaj alat, a ne kao tekst poruke.
             m["handback"] = inp.get("message") or m["handback"]
         fp = inp.get("file_path") or inp.get("notebook_path")
-        if fp and fp not in files:
-            files.append(fp)
+        if fp:
+            low = name.lower()
+            if low in WRITE_TOOLS and fp not in written:
+                written.append(fp)
+            elif low in READ_TOOLS and fp not in read:
+                read.append(fp)
         if name == "Bash":
-            cmd = (inp.get("command") or "")[:MAX_CMD_LEN]
+            # Prepoznavanje ide nad punom (kompaktiranom) naredbom; rezanje je tek pohrana.
+            cmd = compact_cmd(inp.get("command") or "")
             if cmd:
-                cmds.append(cmd)
+                cmds.append(cmd[:MAX_CMD_LEN])
+                for p in bash_write_targets(cmd):
+                    if p not in written:
+                        written.append(p)
             out = results.get(u.get("id"), "")
             if TEST_CMD_RE.search(cmd):
                 m["tests_run"] = True
@@ -172,7 +264,8 @@ def scan_transcript(path):
         if DENIED_RE.search(text):
             m["permission_denied"] += 1
 
-    m["files_touched"] = files[:MAX_FILES]
+    m["files_written"] = written[:MAX_FILES]
+    m["files_read"] = read[:MAX_FILES]
     m["bash_cmds"] = cmds[:MAX_CMDS]
     return m
 

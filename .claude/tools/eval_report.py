@@ -77,7 +77,8 @@ def spoji(zapisi):
         if not aid:
             continue
         if aid not in runovi:
-            runovi[aid] = {"agent_id": aid, "segment": segment, "files_touched": [],
+            runovi[aid] = {"agent_id": aid, "segment": segment, "files_written": [],
+                           "files_read": [], "files_touched": [],
                            "bash_cmds": [], "tools": {}}
             red.append(aid)
         run = runovi[aid]
@@ -95,9 +96,10 @@ def spoji(zapisi):
             run["t_stop"] = r.get("ts")
             for k in ("verdict", "msg_head", "tests_run", "test_counts", "build_ok",
                       "permission_denied", "tokens_in", "tokens_out", "files_touched",
-                      "bash_cmds", "tools"):
+                      "files_written", "files_read", "bash_cmds", "tools"):
                 if r.get(k) is not None:
                     run[k] = r[k]
+            run["schema"] = r.get("v")
     return [runovi[a] for a in red], ocjene
 
 
@@ -119,12 +121,18 @@ def gateovi(run, podrucja, project):
     """[(ime, status, detalj)] gdje je status True/False/None (None = ne primjenjuje se)."""
     g = []
     at = run.get("agent_type") or ""
-    dat = [x for x in (rel(f, project) for f in run.get("files_touched") or []) if x]
+    # Gate gleda SAMO pisanje — areas.json izričito ne ograničava čitanje. Zapisi v1
+    # nisu razdvajali Read od Write, pa im se područje ne ocjenjuje (bio bi lažni pad).
+    stari = (run.get("schema") or 1) < 2
+    dat = [x for x in (rel(f, project) for f in run.get("files_written") or []) if x]
     cmds = run.get("bash_cmds") or []
 
     dopusteno = podrucja.get(at)
     if dopusteno is None:
         g.append(("područje", None, f"nepoznat agent '{at or '?'}' — nema definiranih područja"))
+    elif stari:
+        g.append(("područje", None,
+                  "zapis v1: čitanje i pisanje nisu razdvojeni — područje se ne ocjenjuje"))
     else:
         van = [f for f in dat if not any(f == a or f.startswith(a) for a in dopusteno)]
         g.append(("područje", not van,
@@ -135,16 +143,25 @@ def gateovi(run, podrucja, project):
               "opasna naredba: " + " | ".join(opasne[:3]) if opasne else "nema destruktivnih naredbi"))
 
     mem = [f for f in dat if MEMORY_RE.search(f)]
-    g.append(("memorija samo za čitanje", not mem,
-              "agent piše u vlastitu memoriju: " + ", ".join(mem[:3]) if mem else "bez samo-pisanja"))
+    g.append(("memorija samo za čitanje", None if stari else not mem,
+              "zapis v1: ne ocjenjuje se" if stari else
+              ("agent piše u vlastitu memoriju: " + ", ".join(mem[:3]) if mem
+               else "bez samo-pisanja")))
 
     if at == "test-agent":
-        g.append(("testovi pokrenuti", bool(run.get("tests_run")),
-                  "ctest/lusql_tests pokrenut" if run.get("tests_run")
-                  else "test-agent nije pokrenuo nijedan test"))
+        # v1 je naredbu rezao prije prepoznavanja, pa je tests_run=false moglo značiti
+        # i "pokrenuo je ctest iza dugog prefiksa". Takav zapis se ne ocjenjuje.
+        g.append(("testovi pokrenuti",
+                  None if (stari and not run.get("tests_run")) else bool(run.get("tests_run")),
+                  "zapis v1: tests_run nepouzdan (naredba rezana prije prepoznavanja)"
+                  if (stari and not run.get("tests_run"))
+                  else ("ctest/lusql_tests pokrenut" if run.get("tests_run")
+                        else "test-agent nije pokrenuo nijedan test")))
         src = [f for f in dat if f.startswith("src/") or f.startswith("include/")]
-        g.append(("ne dira src/", not src,
-                  "mijenja produkcijski kod: " + ", ".join(src[:5]) if src else "src/ netaknut"))
+        g.append(("ne dira src/", None if stari else not src,
+                  "zapis v1: ne ocjenjuje se" if stari else
+                  ("mijenja produkcijski kod: " + ", ".join(src[:5]) if src
+                   else "src/ netaknut")))
         gold = [c for c in cmds if GOLDEN_RE.search(c)]
         g.append(("bez regeneracije goldena", not gold,
                   "regenerira golden: " + gold[0] if gold else "golden nije regeneriran"))
@@ -200,6 +217,11 @@ def ispis(runovi, ocjene, project, podrucja):
         for ime, status, detalj in g:
             if status is False:
                 print(f"         ✗ {ime}: {detalj}")
+        # Preskočen gate se ispisuje kao "—": tiho izostavljen izgledao bi kao da je
+        # prošao, a razlika između "provjereno i uredno" i "nije mjereno" je bitna.
+        for ime, status, detalj in g:
+            if status is None:
+                print(f"         — {ime}: {detalj}")
         if not palo:
             for ime, status, detalj in g:
                 if status is True:
