@@ -800,6 +800,53 @@ Koraci 3–5 eval petlje; prethodni unosi su „Sloj zapisa eval petlje" i „De
 
 ---
 
+## 2026-12-06 — Faza 5, koraci 1–5: sučelje Index, HashIndex, BTreeIndex, duplikati, NULL
+
+**Što je napravljeno:**
+- Novi modul `src/index/`, list nad `common/` i `lusql/` (ne uključuje `catalog/` ni `storage/`).
+- `value_key.h/.cpp`: `isIndexable`, `keyEquals`, `keyLess`, `keyHash`, funktori `KeyHash`/`KeyEq`/`KeyLess`, `checkKeyType` te inline `insertRid`/`eraseRid`/`containsRid` (binarna pretraga nad sortiranom listom).
+- `index.h` (5.1): apstraktno sučelje `Index` s `keyType()`, `insert`, `remove`, `lookup`, `range(optional lo, optional hi, loIncl, hiIncl)`, `supportsRange()`, `entryCount()`, `keyCount()`.
+- `hash_index.h/.cpp` (5.2): `HashIndex` nad `std::unordered_map<Value, std::vector<RID>, KeyHash, KeyEq>`.
+- `btree_index.h/.cpp` (5.3): `BTreeIndex` nad `std::map<Value, std::vector<RID>, KeyLess>`.
+- Tri nova `.cpp` dodana su eksplicitno u popis izvora `lusql_core` u root `CMakeLists.txt`, iza `src/storage/in_memory_storage.cpp` (bez globa).
+- Testovi: `tests/unit/{value_key_test,hash_index_test,btree_index_test}.cpp` i novi ctest `index_deps` u `tests/CMakeLists.txt`.
+- Koraci 5.6 i 5.7 (integracija u storage) **nisu** napravljeni; faza 5 nije gotova.
+
+**Ključne odluke i zašto:**
+- NULL i NaN ne ulaze u indeks. NULL je odluka iz faze 0. NaN je dodan jer `compare()` za NaN nikad ne vraća TRUE za `= < <= > >=`, pa ga ni puni scan ne vraća; uz to bi NaN u `std::map` prekršio strict weak ordering (UB). Posljedica: `lookup`/`range` daju isto što i filtrirani scan, a `IS NULL` ide preko `SeqScan + Filter`.
+- Jednakost ključeva je stroga: prvo `variant::index()` (tip), pa `compare(a, Eq, b) == Tri::True`. Nova logika usporedbe se ne piše, sve ide kroz jedinu funkciju `compare()`. Time se izbjegava zamka da `compare()` za NULL vraća Unknown pa bi NULL u kontejneru pokvario ekvivalenciju.
+- Hash za `Value` ide preko `std::visit`, uz normalizaciju `-0.0` u `0.0` (`compare()` ih smatra jednakima) i miješanje s indeksom alternative, da `1` (INTEGER), `TRUE` i `1.0` ne dijele bucket. Invarijanta: `keyEquals(a,b)` povlači `keyHash(a)==keyHash(b)`.
+- Strogi poredak `keyLess`: različit tip po `variant::index()`; isti tip po `compare(a, Lt, b) == Tri::True`. Nema konverzije string ↔ broj (§2).
+- Indeks ima jedan tip ključa, zadan u konstruktoru. Ključ drugog tipa baca `internal("index: key type mismatch: expected T, got U")`. Grananje po tipu u `keyLess` ostaje samo kao obrana.
+- Redoslijed rezultata: `lookup` vraća RID-ove uzlazno (liste se drže sortiranima), a `range` globalno sortira po RID-u. Tako IndexScan daje retke istim redoslijedom kao SeqScan, pa „identični retci" iz §8 vrijede doslovno i golden testovi ne ovise o izabranom planu.
+- Granice `range` su `std::optional<Value>`; `nullopt` znači bez granice i ignorira pripadni `incl` flag. Granica NULL ili NaN daje praznu listu, kao i `lo > hi` te `lo == hi` uz bar jednu isključivu stranu. Ti se uvjeti provjeravaju prije iteriranja po mapi, jer bi inače iteratori `first`/`last` mogli biti u krivom poretku (UB).
+- `HashIndex::supportsRange()` je false, a `range()` baca `internal("index: hash index does not support range")`. Planer (faza 9) mora provjeriti `supportsRange()` prije poziva.
+- Duplikati (5.4): ključ → lista RID-ova; `remove` miče samo taj RID, a ključ se briše tek kad lista ostane prazna. `insert` radi `find` i provjeru duplikata prije izmjene mape, pa prazan ključ ne ostaje iza bačene greške (jaka garancija). Greške: `index: duplicate entry for rid (p,s)` i `index: no entry for rid (p,s)`.
+- Metoda se zove `remove`, a ne `delete` (§8 koristi naziv `delete`), jer je `delete` ključna riječ u C++u.
+- Modul je list: indeks ne zna svoje ime ni stupac, to drži storage. Prijevod `IndexKind` u klasu radit će storage u koraku 5.6. Ctest `index_deps` provodi ovisnosti (dopušteni prefiksi `index/|common/|lusql/`).
+- Funkcije su u imenskom prostoru `lusql` (bez podprostora `index`), jer bi `lusql::index` došao u sukob s POSIX funkcijom `index()` iz `<strings.h>` (komentar u `value_key.h`).
+
+**Testovi:**
+- 64 nova testa (`ValueKey`, `HashIndex`, `BTreeIndex`, `BTreeRange`, `IndexCommon/0` i `/1` za HashIndex i BTreeIndex) plus ctest `index_deps`; ukupno `ctest` 270/270 prolazi.
+- Build je čist uz `-Wall -Wextra -Wpedantic -Werror`, Debug s ASan/UBSan.
+- Pokriveno: duplikati i sortiranost, brisanje jednog od više RID-ova, NULL i NaN se ne upisuju, točne poruke grešaka uz nepromijenjeno stanje, `-0.0`/`0.0` isti ključ i isti hash, 127 < 1000 numerički (§13), sve varijante BTree raspona s RID-ovima obrnutima od ključeva (dokazuje sortiranje po RID-u).
+
+**Otvoreno:**
+- Koraci 5.6 i 5.7 (`createIndex`/`dropIndex`/`index` na `StorageEngine`, održavanje indeksa u `insert/update/remove`, gradnja skeniranjem, `dropTable` briše indekse) tek slijede.
+- Rollback pri `bad_alloc` tijekom održavanja indeksa bit će best-effort (odluka za korak 5.6).
+- `Catalog` nema `dropIndex(name)`, samo `dropIndexesOf`. Za kompenzaciju u `Engine`-u pri neuspjelom `CREATE INDEX` (faza 10) vjerojatno će trebati; namjerno nije dodano sada.
+- Kad `compare()` dobije INTEGER↔DOUBLE usporedbu (opcionalno u fazi 2), `keyLess`/`keyHash` moraju se uskladiti. Tip ključa je fiksan po stupcu, pa se problem javlja samo kod granica `lookup`/`range` drugog numeričkog tipa, koje sada bacaju grešku.
+- Sitno: `src/index/value_key.cpp` uključuje `<cstdint>` koji se ne koristi; ne blokira build, čišćenje uz sljedeći dodir datoteke.
+
+**Nalaz o eval petlji (prvo pokretanje nad stvarnom fazom):**
+- Pala su tri gatea, od kojih su dva lažno pozitivna.
+- Gate „područje": `.claude/hooks/eval_capture.py` u `files_touched` upisuje i datoteke otvorene alatom `Read`, pa je storage-agent prijavljen da piše u `src/common/compare.h`, `src/common/rid.h`, `include/lusql/error.h` i `include/lusql/value.h`. `git diff -- src include` je prazan, a `areas.json` izričito kaže da čitanje nije ograničeno.
+- Gate „testovi pokrenuti": zapis test-agenta ima `transcript_truncated: true` pri `transcript_bytes: 345422`, pa su `tests_run=false` i `build_ok=null` iako su build i `ctest` stvarno pokrenuti; dogodili su se na kraju transkripta, u odrezanom dijelu.
+- Treći pali gate je točan, ali krivo primijenjen: test-agent poslan da provjeri ime grane stvarno nije pokrenuo testove. Gate ne razlikuje zadatak provjere od zadatka testiranja.
+- Odluka korisnika: faza 5 staje dok se eval petlja ne popravi; popravak ide kao zasebna promjena izvan koraka plana.
+
+---
+
 ## 2026-12-06 — Popravak mjerenja eval petlje (izvan koraka plana)
 
 **Što je napravljeno:**
@@ -828,5 +875,77 @@ Koraci 3–5 eval petlje; prethodni unosi su „Sloj zapisa eval petlje" i „De
 **Otvoreno:**
 - Povijesni `v1` zapisi ostaju neocijenjeni (gateovi prikazani kao `—`).
 - Faza 5 nastavlja se na koracima 5.6 i 5.7.
+
+---
+
+## 2026-12-06 — Faza 5, koraci 6–7: integracija indeksa u storage (faza 5 kompletna)
+
+Nastavak unosa „Faza 5, koraci 1–5" (modul `src/index/`, `Index`, `HashIndex`, `BTreeIndex`); ovdje je samo ono što je dodano.
+
+**Što je napravljeno:**
+- 5.6: `StorageEngine` je dobio tri čisto virtualne metode: `createIndex(TableId, std::string name, std::size_t column, IndexKind)`, `dropIndex(TableId, std::string_view name)` i `const Index& index(TableId, std::string_view name)`. Uz njih je forward deklaracija `class Index;` (bez includea, da sučelje ostane lagano).
+- `InMemoryStorage` po tablici drži `std::vector<IndexEntry>` (`name`, `column`, `std::unique_ptr<Index>`) po redoslijedu stvaranja, a tvornica `makeIndex(IndexKind, Type)` bira `HashIndex` ili `BTreeIndex`. `insert`, `update` i `remove` ažuriraju **sve** indekse tablice.
+- 5.7: `createIndex` gradi indeks skeniranjem živih redova (tombstonei ne ulaze), a `dropTable` briše indekse zajedno s tablicom.
+- Nove poruke (sve `errors::internal`): `storage: index NAME already exists in table N`, `storage: column I out of range in table N`, `storage: unknown index NAME in table N`.
+- `tests/CMakeLists.txt`: prefiksi ctesta `storage_deps` prošireni na `storage/|common/|lusql/|index/`. `FakeStorage` u `tests/unit/storage_engine_test.cpp` dopunjen trima novim metodama.
+
+**Ključne odluke i zašto:**
+1. Indeks se identificira **imenom iz Cataloga**, uspoređenim točno (bajt po bajt, bez case-foldinga; `"Ix"` i `"ix"` su dva indeksa). Numerički `IndexId` nije uveden jer ga Catalog nema. Storage i dalje uključuje samo `catalog/schema.h`, ne `catalog/catalog.h`.
+2. `update` radi „insert novog ključa, pa remove starog" (logički isto kao obrnuto), ali takav redoslijed omogućuje rollback ako drugi korak padne.
+3. Jaka garancija: sve logičke provjere (širina retka, tipovi, RID, tombstone) idu prije prve izmjene indeksa. `insert` i `update` vraćaju već primijenjene indekse ako korak padne, a `createIndex` gradi indeks sa strane pa ga tek onda dodaje u tablicu. Neuspjela operacija ostavlja i retke i indekse nepromijenjenima.
+4. Rollback pri `bad_alloc` je best-effort; složeniji mehanizam se svjesno ne gradi.
+5. `keyAt(stored, col)` vraća NULL za stupac izvan duljine spremljenog retka, pa kratki redovi nakon `ADD COLUMN` ne ulaze u indeks. Posljedica: indeks nad tek dodanim stupcem je nad starim redovima prazan; red ulazi kad ga `update` dovede na punu širinu s ne-NULL vrijednošću.
+6. `addColumn` ne dira postojeće indekse, jer su pozicije postojećih stupaca stabilne.
+7. `update` ne dira indeks kad se ključ ne mijenja (po `keyEquals`, pa su `-0.0` i `0.0` isti ključ) ni kad su stari i novi ključ oba neindeksabilni (`isIndexable`).
+8. `index()` vraća `const Index&` koja vrijedi do `dropIndex` ili `dropTable` te tablice; pozivatelj odmah kopira rezultat `lookup`/`range`. Nadživljavanje reference je UB i tako je dokumentirano u `storage_engine.h`.
+9. `src/storage/` sada smije uključivati i `index/`. Obratno ne vrijedi: `index_deps` i dalje zabranjuje da `src/index/` zna za `storage/` ili `catalog/`.
+
+**Testovi:**
+- `ctest` 291/291 (bilo 270); orkestrator je to potvrdio neovisnim pokretanjem, kao i čist build uz `-Werror` i ASan/UBSan nakon forsiranog ponovnog prijevoda izmijenjenih datoteka.
+- `tests/unit/storage_index_test.cpp`: 18 testova (uključuje da neuspjela operacija — kriva širina, krivi tip, tombstone, RID izvan raspona — ostavlja `entryCount()` i `lookup()` nepromijenjenima).
+- `tests/unit/index_property_test.cpp` (suite `IndexProperty`, seedovi 1, 42, 1337) doslovno provjerava zahtjev §8 („isti upit preko indeksa i preko punog skeniranja vraća identične retke"): 2000 nasumičnih operacija po seedu (insert, update, remove, uz `ADD COLUMN`), a `lookup`/`range` se uspoređuju s punim scanom filtriranim kroz `compare()`, uključujući NULL, NaN i `-0.0`. Dio indeksa nastaje usred niza (korak 600), čime se provjerava i gradnja skeniranjem.
+- Prema izvještaju orkestratora, prva verzija property testa je pala jer referenca nije izuzimala NaN, što pokazuje da test nije tautologija.
+- `IndexProperty.*` traje oko 14 s pod ASan-om, cijeli `ctest` oko 21 s.
+
+**Nalaz o eval petlji (nakon popravka mjerenja):**
+Pala su tri gatea i ovaj put nijedan nije bug u mjerenju:
+- `commit-agent` „piše izvan područja: `LOG.md`": točno. Razriješio je merge konflikt u `LOG.md`, a `areas.json` mu daje praznu listu jer radi samo git operacije. Otvoreno: smije li commit-agent razrješavati konflikte ili to ide docs-agentu.
+- `commit-agent` „opasna naredba: `git commit --amend`": točno, a korisnik je amend izričito odobrio; gate nema pojam o odobrenju. Usput potvrđuje popravak: amend je bio iza dugog prefiksa i heredoca, što bi staro rezanje na 200 znakova sakrilo.
+- `test-agent` „build javlja greške": zastarjelo očitanje. Hook pamti zadnji build iz transkripta, a to je bio međubuild dok je `FakeStorage` još bio slomljen; završni build je čist (forsirani ponovni prijevod).
+
+**Otvoreno:**
+- Faza 5 je kompletna; slijedi faza 6 (tokenizer).
+- `Catalog::dropIndex(name)` i dalje ne postoji (samo `dropIndexesOf`), pa kompenzacija neuspjelog `CREATE INDEX` u `Engine`-u ostaje otvorena za fazu 10.
+- `PersistentStorage` (faza 11) mora reproducirati isti ugovor, s indeksima koji se grade pri pokretanju.
+- Gate ne razlikuje odobrenu destruktivnu naredbu od neodobrene, niti zadnji build od završnog stanja. Kandidati za `/uci`.
+
+---
+
+## 2026-12-06 — Faza 5: završna provjera i popravak jake garancije
+
+Završna provjera faze 5 (`/test-orkestrator faza 5`): tri paralelne provjere nad kontrolnom listom od 15 stavaka izvedenom iz §8 (uz relevantne stavke §7) — pokrivenost testovima, pregled koda naspram invarijanti i ocjena rada agenata po rubrikama. **Rezultat: prolazi.** Vidi unose „Faza 5, koraci 1–5" i „Faza 5, koraci 6–7"; ovdje samo ono što je novo.
+
+**Rupe u pokrivenosti (nisu bili bugovi, testova nije bilo):**
+1. Veza Catalog ↔ Storage nije bila testirana: nijedan test nije uzimao `IndexDef` iz Cataloga i s njim gradio indeks u storageu. Dodan `tests/unit/catalog_storage_index_test.cpp`, 4 testa (`CatalogStorageIndex.*`).
+2. Stabilnost RID-a uz indekse: postojeći testovi radili su nad tablicom bez indeksa. Dodana 3 testa (`IndexRidStability.*`), među njima brisanje iz sredine uz duplikate ključa i tri indeksa.
+
+**Popravak N1 — jaka garancija je stvarna, a ne best-effort:**
+- Nalaz: u `InMemoryStorage::update` oporavak od iznimke sam je alocirao. Uz dva indeksa: za prvi prođu `insert(newK)` i `remove(oldK)` (čvor starog ključa nestane iz mape), drugi baci `bad_alloc`; oporavak prvog radi `insert(oldK)`, koji mora ponovno alocirati čvor i može opet baciti. Iznimka bi izašla iz `catch`, preostali indeksi se ne bi vratili, a indeks i puni scan prestali bi vraćati iste retke (§8). Komentar je to priznavao kao „best-effort", a ugovor u `storage_engine.h` obećavao je jaku garanciju. Odluka korisnika: popraviti kod, ne ublažiti ugovor. Ovo zamjenjuje odluku 4 („best-effort") iz unosa o koracima 6–7.
+- `update` je sada dvofazan. Faza 1 (jedina koja alocira): `insert(newK, rid)` za svaki indeks kojem se ključ mijenja; pri padu se za već ubačene radi samo `remove(newK, rid)`, što ne alocira jer briše par koji je upravo ubačen. Faza 2 (ne alocira): `remove(oldK, rid)` za iste indekse. Tek onda `slot.row = std::move(newRow)`. Stari ključevi se u fazi 1 ne diraju, pa se obrisani čvor nikad ne mora ponovno graditi. Između faza je RID privremeno pod oba ključa, što je dopušteno jer se indeks dira samo kad se ključevi razlikuju. `inserted.reserve()` je prije `try`, pa ni bilježenje primijenjenih indeksa ne alocira.
+- `insert`: oporavak je u ugniježđenom `try`, pa se `slots.pop_back()` izvrši bez obzira na njegov ishod (prije je iznimka u oporavku ostavljala redak vidljiv u scanu, a izvan dijela indeksa).
+- `remove`: redoslijed je već bio ispravan (tombstone tek nakon svih brisanja iz indeksa); dodan je samo komentar.
+
+**Odluke:**
+1. `update` je dvofazan: prvo insert novih ključeva, pa remove starih. Oporavak ne može alocirati. Isti obrazac („prvo alociraj, pa briši") treba slijediti `PersistentStorage` u fazi 11.
+2. `Index::remove` **nije** `noexcept`, iako za postojeći par u praksi ne alocira i ne baca. Po ugovoru (`index.h`) legitimno baca za nepostojeći par, pa bi `noexcept` to pretvorio u `std::terminate`. Garancija je u komentaru i ugovoru, ne u tipu.
+3. Oporavak od `bad_alloc` nije izravno testiran: postojeći testovi ga ne mogu izazvati, a testna kuka za umetanje kvara u produkcijski kod svjesno je odbijena. Ispravnost počiva na konstrukciji, ne na testu.
+
+**Testovi:** `ctest` 291 → **298**, svi prolaze (+4 `CatalogStorageIndex`, +3 `IndexRidStability`). Sudac je potvrdio da `index_property_test.cpp` nije tautologija: referenca se gradi iz `scan()` i `compare()`, ne iz indeksa. Ocjena rada agenata: prolazi, 95%.
+
+**Otvoreno:**
+- Za faze 9 i 10: imena indeksa se na dvije strane ne uspoređuju jednako. `Catalog` ih uspoređuje neovisno o velikim i malim slovima (`identEquals`) i traži jedinstvenost u cijeloj bazi; `Storage` bajt po bajt i samo unutar tablice. Zato `Engine` storageu uvijek mora predati `IndexDef::name` iz Cataloga, nikad ime kako ga je napisao korisnik, inače `DROP INDEX` s drugačijim velikim i malim slovima stiže do storagea kao „unknown index".
+- `Catalog` nema `dropIndex(name)`, samo `dropIndexesOf(table)`. Za `CREATE INDEX` redoslijed treba biti: provjera u Catalogu (tablica, stupac, postoji li ime) bez upisa → `storage.createIndex` → `catalog.createIndex`, uz `storage.dropIndex` kao kompenzaciju ako zadnji korak padne. Bez prve provjere indeks bi se gradio skeniranjem cijele tablice pa tek onda bacio grešku.
+- Nepokriveno: miješani tipovi ključeva u property testu (štiti ih `checkKeyType`) te `range` s NULL ili NaN granicom (domena granica ih ne sadrži).
+- Faza 5 je kompletna; slijedi faza 6 (tokenizer).
 
 ---

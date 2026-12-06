@@ -3,9 +3,12 @@
 // pomiču ni ne koriste ponovno.
 #pragma once
 
+#include "index/index.h"
 #include "storage/storage_engine.h"
 
 #include <cstdint>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace lusql {
@@ -22,6 +25,9 @@ class InMemoryStorage final : public StorageEngine {
     void update(TableId id, RID rid, const Row& row) override;
     void remove(TableId id, RID rid) override;
     std::unique_ptr<RowIterator> scan(TableId id) override;
+    void createIndex(TableId id, std::string name, std::size_t column, IndexKind kind) override;
+    void dropIndex(TableId id, std::string_view name) override;
+    const Index& index(TableId id, std::string_view name) override;
 
     bool hasTable(TableId id) const noexcept;
 
@@ -30,16 +36,23 @@ class InMemoryStorage final : public StorageEngine {
         bool deleted = false;
         Row row;
     };
+    struct IndexEntry {
+        std::string name;
+        std::size_t column;
+        std::unique_ptr<Index> index;
+    };
     struct Table {
         std::uint64_t generation =
             0; // jedinstven po createTable; iterator ga koristi za detekciju dropa
         std::vector<Type> types;
         std::vector<Slot> slots;
+        std::vector<IndexEntry> indexes; // redoslijed stvaranja
     };
 
     class Iterator; // definiran u .cpp; ugniježđen pa ima pristup privatnom stanju
 
     Table& tableOrThrow(TableId id);
+    static IndexEntry* findIndex(Table& t, std::string_view name) noexcept;
 
     std::unordered_map<TableId, Table> tables_;
     std::uint64_t nextGeneration_ = 1;
