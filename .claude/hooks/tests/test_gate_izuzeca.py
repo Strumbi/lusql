@@ -113,11 +113,22 @@ for mutira in ["git checkout -- f", "git stash", "git apply p", "git commit -m x
                                  "files_written": [], "files_shell_written": []}))
 
 for cita in ["git status --short", "git log --oneline -3", "git rev-parse HEAD",
-             "git branch --show-current", "git merge-base --is-ancestor a HEAD",
-             "git check-ignore .claude/state", "gh pr view 23", "gh pr checks 23"]:
+             "git branch --show-current", "git branch -a", "git branch --list",
+             "git merge-base --is-ancestor a HEAD", "git symbolic-ref HEAD",
+             "git check-ignore .claude/state", "gh pr view 23", "gh pr checks 23",
+             "gh pr diff 23 --name-only", "git blame f", "git ls-remote"]:
     t(f"`{cita}` je čitanje",
        er.samo_git_provjera({"bash_cmds": [CD + cita],
                              "files_written": [], "files_shell_written": []}))
+
+# Drugi krug provjere PR-a #23: deny-lista nije bila dovoljna za `git branch`,
+# jer `git branch foo` stvara granu bez ijedne zabranjene zastavice.
+for mutira in ["git branch foo", "git branch -f foo", "git branch --set-upstream-to=x",
+               "git symbolic-ref HEAD refs/heads/x", "git log --output=f",
+               "git diff --output f"]:
+    t(f"NEG: `{mutira}` mijenja stanje i nije čitanje",
+       not er.samo_git_provjera({"bash_cmds": [CD + mutira],
+                                 "files_written": [], "files_shell_written": []}))
 
 # --- 2. test_filtriran: prepoznavanje suženog pokretanja ----------------------
 # Zastavica se traži SAMO u segmentu lanca koji sadrži testnu naredbu, pa `-R`/`-E`
@@ -158,6 +169,18 @@ t("NEG: --output-on-failure i dalje nije filter",
    not ec.test_filtriran("ctest --test-dir build --output-on-failure"))
 t("NEG: --test-dir se ne smije čitati kao -I filter",
    not ec.test_filtriran("ctest --test-dir build"))
+
+# Drugi krug provjere PR-a #23: `-I 1,3` je stvarni oblik i prije nije bio uhvaćen,
+# iako su LOG i poruka commita tvrdili suprotno.
+t("-I s argumentom odvojenim razmakom je filtrirano", ec.test_filtriran("ctest -I 1,3"))
+t("zalijepljeni -Ifoo je filtrirano", ec.test_filtriran("ctest -Ifoo"))
+t("NEG: --test-dir build-I se ne smije čitati kao filter",
+   not ec.test_filtriran("ctest --test-dir build-I"))
+t("NEG: --test-dir=build-Release nije filter",
+   not ec.test_filtriran("ctest --test-dir=build-Release"))
+t("NEG: -j4 nije filter", not ec.test_filtriran("ctest --test-dir build -j4"))
+t("NEG: --stop-on-failure nije filter",
+   not ec.test_filtriran("ctest --test-dir build --stop-on-failure"))
 
 # --- 3. gate "testovi zeleni" nad filtriranim pokretanjem ---------------------
 

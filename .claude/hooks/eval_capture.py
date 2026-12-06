@@ -66,7 +66,7 @@ VERDICT_RE = re.compile(r"\bNIJE OK\b|\bOK\b")
 # i time sakrio stvarni pad. Lažni negativ gatea gori je od lažnog pozitiva.
 # `-R` hvata i zalijepljeni oblik (`-Rfoo`); `-L`/`-I`/`--rerun-failed` također sužavaju suite.
 TEST_FILTER_RE = re.compile(
-    r"(^|\s)(-R\S*|--tests-regex|--gtest_filter|-L\S*|--label-regex|-I(\s|=)|--rerun-failed)(\s|=|$)")
+    r"(^|\s)(-R\S*|--tests-regex|--gtest_filter|-L\S*|--label-regex|-I\S*|--rerun-failed)(\s|=|$)")
 # Isti razlog traži i da se zastavica gleda SAMO u segmentu s testnom naredbom:
 # `ctest … | grep -R x` ima `-R` u grep dijelu, a puni suite je svejedno pokrenut.
 # `\n` i `&` MORAJU biti separatori: bez njih `ctest …\ngrep -R x` izgleda kao jedan

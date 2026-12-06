@@ -145,8 +145,13 @@ _GIT_READ = {"status", "log", "diff", "show", "rev-parse", "ls-files", "cat-file
              "check-ignore", "merge-base", "describe", "shortlog", "blame", "rev-list",
              "name-rev", "symbolic-ref", "ls-remote", "ls-tree", "var", "count-objects"}
 _GH_READ = {"view", "list", "checks", "diff", "status"}
-# `git branch` čita samo bez ovih zastavica.
-_BRANCH_MUTIRA_RE = re.compile(r"(^|\s)(-d|-D|-m|-M|-c|-C|--delete|--move|--copy|--edit-description)(\s|$)")
+# `git branch` prolazi SAMO u oblicima koji čitaju. Deny-lista nije dovoljna:
+# `git branch foo` stvara granu, a nema nijednu zabranjenu zastavicu. Zato allowlist
+# zastavica i zabrana bilo kakvog pozicijskog argumenta.
+_BRANCH_READ_FLAGS = {"--show-current", "-a", "--all", "-r", "--remotes", "-l", "--list",
+                      "-v", "-vv", "--verbose", "--merged", "--no-merged"}
+# `git log --output=f` i `git diff --output=f` pišu u datoteku bez preusmjeravanja.
+_OUTPUT_RE = re.compile(r"(^|\s)--output(\s|=)")
 
 
 def _git_cita(dio):
@@ -154,10 +159,16 @@ def _git_cita(dio):
     t = dio.split()
     if not t:
         return False
+    if _OUTPUT_RE.search(dio):
+        return False
     if t[0] == "git":
         pod = next((a for a in t[1:] if not a.startswith("-")), None)
         if pod == "branch":
-            return not _BRANCH_MUTIRA_RE.search(dio)
+            # Samo zastavice iz allowliste; nijedan pozicijski argument (= stvaranje grane).
+            return all(a in _BRANCH_READ_FLAGS for a in t[2:])
+        if pod == "symbolic-ref":
+            # Dva argumenta znače postavljanje (`symbolic-ref HEAD refs/heads/x`).
+            return len([a for a in t[2:] if not a.startswith("-")]) <= 1
         return pod in _GIT_READ
     if t[0] == "gh":
         return any(a in _GH_READ for a in t[1:])
