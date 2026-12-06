@@ -75,8 +75,8 @@ TEST(ValueKey, LessMixedTypesOrderedByVariantIndexAndDoNotThrow) {
 }
 
 TEST(ValueKey, LessIsIrreflexiveAndAsymmetric) {
-    const std::vector<Value> sample = {makeInt(0),    makeInt(-5),     makeText(""),
-                                       makeText("x"), makeBool(false), makeBool(true),
+    const std::vector<Value> sample = {makeInt(0),    makeInt(-5),      makeText(""),
+                                       makeText("x"), makeBool(false),  makeBool(true),
                                        makeDouble(0), makeDouble(-0.0), makeDouble(2.5)};
     for (const auto& a : sample) {
         EXPECT_FALSE(keyLess(a, a)) << toSqlLiteral(a);

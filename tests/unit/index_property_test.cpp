@@ -52,8 +52,8 @@ std::vector<Value> domain(Type t) {
     case Type::Integer:
         return {makeInt(-2), makeInt(-1), makeInt(0), makeInt(1), makeInt(2), makeInt(7)};
     case Type::Text:
-        return {makeText(""), makeText("a"), makeText("b"), makeText("ab"), makeText("B"),
-                makeText("zz")};
+        return {makeText(""),   makeText("a"), makeText("b"),
+                makeText("ab"), makeText("B"), makeText("zz")};
     case Type::Double:
         return {makeDouble(0.0), makeDouble(-0.0), makeDouble(1.5), makeDouble(-2.5),
                 makeDouble(9.0)};

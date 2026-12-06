@@ -173,7 +173,8 @@ RID InMemoryStorage::insert(TableId id, const Row& row) {
                 e.index->remove(row[e.column], rid);
             }
         } catch (...) {
-            // Ne bi se smjelo dogoditi (remove ubačenog para ne alocira); pop_back se ipak izvršava.
+            // Ne bi se smjelo dogoditi (remove ubačenog para ne alocira); pop_back se ipak
+            // izvršava.
         }
         t.slots.pop_back();
         throw;
