@@ -137,14 +137,15 @@ ima vlastiti samotest nad `.claude/hooks/tests/pretooluse_agent.json`.
 │   └── rubrike.md     kriteriji za eval-agenta (NE idu u promptove agenata)
 ├── hooks/
 │   ├── _hooklib.py        zajedničko: PLAN.md, grana, upis zapisa
+│   ├── allow_all.py       prekidač /allow-all (jedna sesija, uz istjecanje)
 │   ├── eval_capture.py    sloj zapisa (3 eventa)
 │   ├── inject_lessons.py  rezervni kanal za lekcije (nije registriran)
 │   ├── format_cpp.py      clang-format nakon izmjene C++ datoteke
 │   ├── plan_progress.py   checkboxovi u PLAN.md + događaj step_checked
 │   ├── truncate_tests.py  skraćivanje izlaza testova
-│   └── tests/             12 fixtura + 2 uzorka transkripta
-├── skills/            orkestrator, test-orkestrator, commit-orkestrator, eval, uci
+│   └── tests/             19 fixtura + 2 uzorka transkripta
+├── skills/            orkestrator, test-orkestrator, commit-orkestrator, eval, uci, allow-all
 ├── tools/
 │   └── eval_report.py gateovi i izvještaj, bez LLM-a
-└── state/evals/       sirovi zapisi (gitignorirano)
+└── state/             gitignorirano: evals/ sirovi zapisi, allow-all.json prekidač
 ```

@@ -68,6 +68,9 @@ Invarijante koje se lako prekrše:
 - Push na `main`, `--force` i brisanje remote grane zabranjeni su u `.claude/settings.json`.
 - Hookovi: nakon Edit/Write `.cpp` ili `.h` datoteke automatski se pokreće `clang-format -i` (stil je u `.clang-format`).
   Testne naredbe (`ctest`, `lusql_tests`, golden) automatski se prosljeđuju kroz `| tail -n 100`. Za više detalja suzi test s `-R` ili `--gtest_filter`.
+- `/allow-all` privremeno isključuje pitanja za dopuštenje (`Edit`, `Write`, obične bash naredbe), za **jednu sesiju** i uz
+  istjecanje. Blok `permissions` se ne mijenja; prekidač je datoteka `.claude/state/allow-all.json`, a `/allow-all off` vraća
+  staro stanje. Push na `main`, `--force`, brisanje remote grane, `reset --hard`, `branch -D` i `rm -rf ~` **uvijek** pitaju.
 - Nove odluke upisuju se u `LOG.md` (docs-agent). U dokumentaciju ne upisuj ništa što nije provjerljivo u kodu ili u PLAN.md.
 
 ## Eval petlja

@@ -1,0 +1,1 @@
+{"hook_event_name": "PreToolUse", "session_id": "FIXTURE-TEST", "cwd": ".", "tool_name": "Edit", "tool_input": {"file_path": "src/index/hash_index.cpp"}}
