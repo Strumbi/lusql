@@ -78,7 +78,8 @@ Invarijante koje se lako prekrše:
 Rad subagenata se mjeri. `.claude/hooks/eval_capture.py` je na `SubagentStart`, `SubagentStop` i
 `PostToolUse (Agent|Task)` i dopisuje po jedan JSON redak u `.claude/state/evals/runs-YYYY-MM.jsonl`
 (gitignorirano — eval zapisi nikad ne ulaze u commit). Bilježi što je agent *stvarno* radio
-(alati, dirane datoteke, je li test pokrenut, brojevi iz `ctest`), a ne što tvrdi u izvještaju.
+(alati, **napisane** i pročitane datoteke odvojeno, je li test pokrenut, brojevi iz `ctest`), a ne
+što tvrdi u izvještaju. Gateovi gledaju samo pisanje — čitanje nije ograničeno.
 
 Analiza je odvojena od zapisa: `.claude/tools/eval_report.py` (skill `/eval`) spaja zapise po
 `agent_id` i primjenjuje **determinističke gateove** — izlazak iz područja definiranih u
