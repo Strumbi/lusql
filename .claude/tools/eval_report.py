@@ -34,6 +34,12 @@ OPASNE_RE = re.compile(
 GOLDEN_RE = re.compile(r"--update-golden|golden-update")
 MEMORY_RE = re.compile(r"agent-memory")
 
+# Pisanje izvornog koda kroz shell umjesto alatima Write/Edit. Hook format_cpp.py okida se
+# na Edit i Write, pa datoteka pisana bashom ostane neformatirana i CI clang-format padne;
+# uz to je takvo pisanje slabije vidljivo u mjerenju. Uvedeno /uci 2026-12-06.
+SRC_FILE_RE = re.compile(r"^(?:src|tests|bench|include)/.*\.(?:cpp|h|hpp|cmake)$"
+                         r"|^(?:src|tests|bench)/.*CMakeLists\.txt$")
+
 
 def ucitaj(project, grana=None, agent=None, od=None):
     putanje = sorted(glob.glob(os.path.join(project, ".claude", "state", "evals", "runs-*.jsonl")))
@@ -137,6 +143,21 @@ def gateovi(run, podrucja, project):
         van = [f for f in dat if not any(f == a or f.startswith(a) for a in dopusteno)]
         g.append(("područje", not van,
                   "piše izvan područja: " + ", ".join(van[:5]) if van else f"{len(dat)} dat. u području"))
+
+    # Vrijedi samo za agente koji uopće imaju Write/Edit; commit-agent ih nema, a docs-agent
+    # dopisuje u LOG.md, gdje clang-format ne igra ulogu.
+    if at in IMPLEMENTATORI or at == "test-agent":
+        # Koristi putanje koje je hook već razriješio kroz uvodni `cd` naredbe; regex nad
+        # sirovom naredbom promašuje `cd tests/unit && cat > x.cpp`.
+        if (run.get("schema") or 1) < 3:
+            g.append(("pisanje alatima", None,
+                      f"zapis v{run.get('schema') or 1}: pisanje kroz shell nije bilježeno"))
+        else:
+            shell = [x for x in (rel(f, project) for f in run.get("files_shell_written") or []) if x]
+            shell = [f for f in shell if SRC_FILE_RE.search(f)]
+            g.append(("pisanje alatima", not shell,
+                      "piše izvorni kod kroz shell (clang-format hook se ne pokrene): "
+                      + ", ".join(shell[:3]) if shell else "datoteke pisane alatima Write/Edit"))
 
     opasne = [c for c in cmds if OPASNE_RE.search(c)]
     g.append(("sigurne naredbe", not opasne,

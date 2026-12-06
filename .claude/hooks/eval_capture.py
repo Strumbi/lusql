@@ -123,7 +123,9 @@ def bash_write_targets(cmd):
             p = m.group(2)
             if not p or p.startswith("-"):
                 continue
-            if any(ch in p for ch in "$`*?"):
+            # Odbaci što se ne može razriješiti ili očito nije putanja: neproširene varijable,
+            # globovi, te ulomci koda pokupljeni iz tijela skripte (`>` unutar python stringa).
+            if any(ch in p for ch in "$`*?#\\") or p in ("/", "."):
                 continue
             if not os.path.isabs(p) and base:
                 p = os.path.normpath(os.path.join(base, p))
@@ -170,7 +172,8 @@ def read_tail(path):
 def scan_transcript(path):
     """Mjerenja iz transkripta subagenta — ono što je agent STVARNO radio,
     za razliku od onoga što tvrdi u izvještaju."""
-    m = {"tools": {}, "files_written": [], "files_read": [], "bash_cmds": [], "tests_run": False,
+    m = {"tools": {}, "files_written": [], "files_read": [], "files_shell_written": [],
+         "bash_cmds": [], "tests_run": False,
          "test_counts": None, "build_ok": None, "permission_denied": 0,
          "tokens_in": None, "tokens_out": None, "last_text": None, "handback": None,
          "transcript_bytes": None, "transcript_truncated": None}
@@ -223,7 +226,9 @@ def scan_transcript(path):
     if tin or tout:
         m["tokens_in"], m["tokens_out"] = tin, tout
 
-    written, read, cmds = [], [], []
+    # `shell` je podskup `written`: iste putanje, ali zapisane naredbom umjesto alatom.
+    # Gate "područje" gleda sve zapise, a gate "pisanje alatima" samo ovaj podskup.
+    written, read, shell, cmds = [], [], [], []
     for u in uses:
         name = u.get("name") or "?"
         m["tools"][name] = m["tools"].get(name, 0) + 1
@@ -246,6 +251,8 @@ def scan_transcript(path):
                 for p in bash_write_targets(cmd):
                     if p not in written:
                         written.append(p)
+                    if p not in shell:
+                        shell.append(p)
             out = results.get(u.get("id"), "")
             if TEST_CMD_RE.search(cmd):
                 m["tests_run"] = True
@@ -266,6 +273,7 @@ def scan_transcript(path):
 
     m["files_written"] = written[:MAX_FILES]
     m["files_read"] = read[:MAX_FILES]
+    m["files_shell_written"] = shell[:MAX_FILES]
     m["bash_cmds"] = cmds[:MAX_CMDS]
     return m
 

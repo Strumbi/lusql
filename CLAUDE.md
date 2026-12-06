@@ -66,6 +66,10 @@ Invarijante koje se lako prekrše:
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Stageaj s `git add . ':!.DS_Store'`, jer je `.DS_Store` praćen od
   initial commita.
 - Push na `main`, `--force` i brisanje remote grane zabranjeni su u `.claude/settings.json`.
+- **Merge konflikt u `LOG.md` razrješava `docs-agent`**, kojem to područje pripada; `commit-agent` samo
+  dovrši merge commit. Pravilo „commit-agent ne mijenja datoteke" nema izuzetaka.
+- Git hook `.githooks/commit-msg` odbija poruku bez doslovnog `Co-Authored-By` retka. Aktivira se
+  jednom po klonu: `git config core.hooksPath .githooks`.
 - Hookovi: nakon Edit/Write `.cpp` ili `.h` datoteke automatski se pokreće `clang-format -i` (stil je u `.clang-format`).
   Testne naredbe (`ctest`, `lusql_tests`, golden) automatski se prosljeđuju kroz `| tail -n 100`. Za više detalja suzi test s `-R` ili `--gtest_filter`.
 - `/allow-all` privremeno isključuje pitanja za dopuštenje (`Edit`, `Write`, obične bash naredbe), za **jednu sesiju** i uz
@@ -83,7 +87,9 @@ Rad subagenata se mjeri. `.claude/hooks/eval_capture.py` je na `SubagentStart`, 
 
 Analiza je odvojena od zapisa: `.claude/tools/eval_report.py` (skill `/eval`) spaja zapise po
 `agent_id` i primjenjuje **determinističke gateove** — izlazak iz područja definiranih u
-`.claude/evals/areas.json`, destruktivne git naredbe, `test-agent` koji nije pokrenuo testove,
+`.claude/evals/areas.json`, destruktivne git naredbe, **pisanje izvornog koda kroz shell** umjesto
+alatima `Write`/`Edit` (tada se `format_cpp.py` ne pokrene i CI `clang-format` padne),
+`test-agent` koji nije pokrenuo testove,
 pali testovi. Bez ijednog LLM poziva. Pali gate znači NIJE PRIHVAĆENO bez obzira na agentov izvještaj.
 
 Pravila koja se ne krše:

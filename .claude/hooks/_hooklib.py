@@ -13,7 +13,9 @@ import time
 # v2: files_touched (čitanje + pisanje pomiješani) zamijenjen je s files_written i
 # files_read; naredbe se prepoznaju prije rezanja. Zapisi v1 ostaju kakvi jesu, pa ih
 # eval_report.py čita kroz fallback i označava kao nepouzdane za gate "područje".
-SCHEMA = 2
+# v3: dodan files_shell_written (pisanje kroz shell, odvojeno od pisanja alatima), pa gate
+# "pisanje alatima" zna razlikovati "nije bilo" od "nije mjereno".
+SCHEMA = 3
 
 PHASE_RE = re.compile(r"^## Faza (\d+)\s*[—-]\s*(.*)$")
 SUB_RE = re.compile(r"^### (\d+[a-z])\.")
