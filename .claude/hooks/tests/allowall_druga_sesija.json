@@ -1,0 +1,1 @@
+{"hook_event_name": "PreToolUse", "session_id": "DRUGA-SESIJA", "cwd": ".", "tool_name": "Edit", "tool_input": {"file_path": "src/x.cpp"}}

@@ -774,3 +774,28 @@ Koraci 3–5 eval petlje; prethodni unosi su „Sloj zapisa eval petlje" i „De
 - Povijesni zapisi zadržavaju vrijednosti kakve su bile pri snimanju, pa izvještaj i dalje pokazuje tri zapisa bez identiteta i nekoliko palih gateova iz razdoblja prije ispravki.
 
 ---
+
+## 2026-12-06 — Skill /allow-all (izvan koraka plana)
+
+**Što je napravljeno:**
+- Skill `/allow-all` (`.claude/skills/allow-all/SKILL.md`) privremeno isključuje pitanja za dopuštenje. Argumenti: prazno (120 min), broj minuta, `off`, `status`.
+- Hook `.claude/hooks/allow_all.py` na `PreToolUse` (matcher `Edit|Write|MultiEdit|NotebookEdit|Bash`) je ujedno prekidač (`--on`, `--off`, `--status`) i provedba (vraća `permissionDecision: "allow"`). Stanje je u gitignoriranoj `.claude/state/allow-all.json`.
+- 7 fixtura `.claude/hooks/tests/allowall_*.json`; dopunjeni `CLAUDE.md` i `docs/AGENTI.md`.
+
+**Ključne odluke i zašto:**
+- Par skill + hook: skill je samo prompt bez ovlasti nad dozvolama, pa odobrava hook (kao `truncate_tests.py` za čiste testne naredbe).
+- Blok `permissions` u `settings.json` se ne mijenja; jedina izmjena je registracija hooka. `/allow-all off` zato vraća točno staro stanje.
+- Prekidač se veže uz jednu sesiju (prvi hook upiše `session_id`) i istječe sam (zadano 120 min, najviše 480), da se ne naslijedi ako se zaboravi isključiti.
+- Opasne naredbe nikad ne prolaze (push na `main`, `--force`, brisanje remote grane, `reset --hard`, `branch -D`, `stash drop`, `git clean -f`, `rm -rf` nad korijenom ili home direktorijem): hook ne vrati „allow", pa ide normalno pitanje i nema sudara s `permissions.deny`.
+- Testne naredbe se preskaču jer ih skraćuje `truncate_tests.py`; dvostruko odobravanje moglo bi izgubiti skraćivanje.
+- Greška u hooku nikad ne odobrava (iznimka vodi u tiho odustajanje).
+
+**Testovi:**
+- Nema C++ promjena, pa build i `ctest` nisu pokretani. `py_compile` prolazi.
+- Uključen prekidač: `Edit` i obična bash naredba se odobravaju; force push na `main`, `reset --hard`, `rm -rf ~`, `ctest` i poziv iz druge sesije i dalje pitaju.
+- Isključen prekidač: prazan izlaz. Istekli ili neispravan prekidač ne odobrava (istekli se briše). `--on 9999` se ograniči na 480.
+
+**Otvoreno:**
+- Alat `Agent` namjerno nije u matcheru: ranije je izmjereno da hook koji dira ulaz lomi auto-mode provjeru poziva subagenta. „Allow" ne dira ulaz, ali to nije provjereno.
+
+---
