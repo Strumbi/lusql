@@ -52,7 +52,7 @@ Token makeToken(TokenKind kind, std::string text, SourcePos pos, Value value = k
 
 } // namespace
 
-Tokenizer::Tokenizer(std::string_view sql) noexcept : src_(sql) {}
+Tokenizer::Tokenizer(std::string_view sql, SourcePos origin) noexcept : src_(sql), pos_(origin) {}
 
 char Tokenizer::peek(std::size_t ahead) const noexcept {
     const std::size_t j = i_ + ahead;
@@ -63,12 +63,7 @@ void Tokenizer::advance() noexcept {
     if (atEnd()) {
         return;
     }
-    if (src_[i_] == '\n') {
-        ++pos_.line;
-        pos_.column = 1;
-    } else if (src_[i_] != '\r') {
-        ++pos_.column;
-    }
+    advancePos(pos_, src_[i_]);
     ++i_;
 }
 
@@ -246,8 +241,8 @@ Token Tokenizer::lexOperator() {
     throw errors::parse(start, "unexpected character " + describeChar(c));
 }
 
-std::vector<Token> tokenize(std::string_view sql) {
-    Tokenizer tokenizer(sql);
+std::vector<Token> tokenize(std::string_view sql, SourcePos origin) {
+    Tokenizer tokenizer(sql, origin);
     std::vector<Token> tokens;
     while (true) {
         tokens.push_back(tokenizer.next());

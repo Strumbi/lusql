@@ -84,7 +84,7 @@ Sve osim decimalnog literala su `ParseError`, s tekstom `parse error at line L, 
 | `99999999999999999999` | `integer literal out of range: 99999999999999999999` | prva znamenka |
 | `1abc` | `invalid number literal: 1abc` | prva znamenka |
 | `/* x */` | `block comments are not supported` | `/` |
-| `1.5` | `unsupported: decimal literals` (vrsta `unsupported`; pozicija je u `pos()`, ne u tekstu) | prva znamenka |
+| `1.5` | `unsupported at line 1, column 1: decimal literals` (vrsta `unsupported`; pozicija je i u `pos()`) | prva znamenka |
 
 ### Rezervirane riječi
 

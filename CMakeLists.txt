@@ -79,6 +79,7 @@ add_library(lusql_core STATIC
   src/sql/token.cpp
   src/sql/keywords.cpp
   src/sql/tokenizer.cpp
+  src/sql/ast_printer.cpp
 )
 add_library(lusql::core ALIAS lusql_core)
 target_include_directories(lusql_core

@@ -1068,3 +1068,37 @@ Novo polje je namjerno nazvano `files_mtime`, a **ne** `files_touched`: to je im
 **Otvoreno:** Gate i dalje ne razlikuje odobrenu destruktivnu naredbu od neodobrene, a gate „build prošao" pamti zadnji build iz transkripta, koji može biti međubuild. Oboje je kandidat za sljedeći `/uci` (preneseno iz prvog prolaska, još neriješeno).
 
 ---
+
+## 2026-12-06 — Faza 7, korak 7.1: AST čvorovi i printer (§3, §4)
+
+**Što je napravljeno:**
+- Novo: `src/sql/ast.h`, `src/sql/ast_printer.h`, `src/sql/ast_printer.cpp`, `tests/unit/ast_test.cpp`.
+- Izmijenjeno: `src/sql/tokenizer.h`, `src/sql/tokenizer.cpp`, `src/common/error.cpp`, `include/lusql/error.h`, `CMakeLists.txt`, `tests/CMakeLists.txt`, `tests/unit/error_test.cpp` i `docs/GRAMATIKA.md` (samo redak za `1.5` u tablici leksičkih grešaka).
+- Parser (`src/sql/parser.*`) i `parseScript` namjerno još ne postoje; to su koraci 7.2–7.7.
+
+**Odluke:**
+1. **`unsupported` greške nose poziciju u tekstu poruke.** Kad je pozicija zadana, poruka je `unsupported at line L, column C: <feature>`; bez pozicije ostaje stari oblik `unsupported: <feature>`. U `src/common/error.cpp` je `parseMessage` zamijenjen zajedničkom funkcijom `positionedMessage(head, pos, detail)`, koju dijele `ParseError` (`"parse error"`) i `errors::unsupported` (`"unsupported"`). `ErrorKind`, `pos()` i ostatak API-ja su nepromijenjeni. Time je riješeno otvoreno pitanje iz faze 6; odluku je donio korisnik, jer §3 i §12 traže jasnu poruku, a faza 7 baca puno `unsupported` grešaka.
+2. **AST koristi oznaku vrste (`ExprKind`/`StmtKind`) + `as<T>()` s `assert` i `static_cast`**, a ne `std::variant` ni visitor. Svaki konkretni tip ima `static constexpr kKind`. Razlog: `switch (kind())` bez `default:` uz `-Wswitch` i `-Werror` daje grešku kompajlera kad se u fazi 8 ili 9 doda nova vrsta čvora koja nije pokrivena. `std::variant` za rekurzivne izraze svejedno traži boxing, a `const` članovi unutar alternativa ruše move; visitor donosi N metoda boilerplatea, a analyzer, planer i printer ionako rade `switch`. Isti obrazac kao postojeći `ErrorKind` i `Tri`.
+3. **AST je nepromjenjiv**: svi članovi čvorova su `const`, `ExprPtr = std::unique_ptr<const Expr>`, nema settera, kopiranje je zabranjeno na `Expr` i `Statement`. Pomoćni agregati (`ColumnDef`, `TableRef`, `Join`, `Assignment`) nemaju `const` članove, da bi bili pomični u vektoru; nepromjenjivi su samo preko `const` člana čvora koji ih drži.
+4. **Redoslijed argumenata konstruktora**: polja redom kako su deklarirana, `SourcePos` uvijek zadnji (`Compare(op, l, r, pos)`, `IsNull(operand, negated, pos)`, `Between(operand, low, high, negated, pos)`).
+5. **`assert`i u konstruktorima**: djeca u `Compare`, `And`, `Or`, `Not`, `IsNull` i `Between` nisu `nullptr`; u `Select` vrijedi `star == projections.empty()`. Djeluju samo u Debugu.
+6. **`advancePos(SourcePos&, char)` je `constexpr` slobodna funkcija u `tokenizer.h` i jedino mjesto s pravilom brojanja** redaka i stupaca: `\n` daje novi redak i stupac 1, `\r` ne mijenja ništa, svaki drugi bajt pomiče stupac za 1. `Tokenizer::advance()` je sada samo poziva. Razlog izdvajanja: u koraku 7.7 isto pravilo treba `parseScript`, pa se ne smiju razići.
+7. **`Tokenizer` i `tokenize` dobili su parametar `SourcePos origin = {}`**, koji postaje početni `pos_`. Time naredba izvađena iz skripte može prijaviti grešku na apsolutnoj poziciji u izvornom tekstu. Zadana vrijednost ne mijenja postojeće ponašanje.
+8. **`ast::toString` ispisuje deterministički S-izraz** koji služi kao ugovor za testove, npr. `(SELECT (u.name c.name) (FROM users u) (JOIN cities c (= u.city_id c.id)) (WHERE (> u.age 20)))`; `(NOT BETWEEN a 1 10)` za `a NOT BETWEEN 1 AND 10` naspram `(NOT (BETWEEN a 1 10))` za prefiks `NOT`. `AS` i `INNER` se ne bilježe u AST-u, pa `FROM users AS u` i `FROM users u` daju isti ispis. Literali idu kroz `toSqlLiteral` (`TRUE`/`FALSE` velikim slovima, tekst s udvostručenim `'`), a imena se ispisuju kako su napisana, bez case-foldinga.
+9. **Odluke orkestratora na pitanja iz plana** (strogo prema §4): `USING` u `CREATE INDEX` je obavezan; `COLUMN` u `ALTER TABLE … ADD COLUMN` je obavezan; prefiks `NOT` i `NOT BETWEEN` ulaze u opseg iako ih PLAN.md navodi kao opcionalne (`triNot` već postoji); `IS TRUE`/`IS FALSE` daju parse grešku, ne `unsupported`.
+10. **Korisnikova odluka o unarnom predznaku** (provodi se u koraku 7.2): parser prihvaća `-5` i `+5` kao literal samo neposredno ispred INTEGER literala; svaki drugi `+ - * /` daje `unsupported: arithmetic`. INT64_MIN ostaje nepodržan kao literal.
+11. **`parseScript()` vraća tekstove naredbi s početnom pozicijom, ne AST** (korisnikova odluka, provodi se u koraku 7.7). Svaki tekst zasebno prolazi kroz `Engine::execute()`, pa greška pogađa samo svoju naredbu, kako traži §10, a jedina ulazna točka ostaje `execute()`.
+
+**Testovi:** `ctest` 376 → **403**, svi prolaze. 27 novih testova u `tests/unit/ast_test.cpp` (suiteovi `AdvancePos`, `TokenizerOrigin`, `AstApi`, `AstPrinterExpr`, `AstPrinterStmt`) plus `static_assert`i za nepromjenjivost. U `tests/unit/error_test.cpp` je `Error.UnsupportedWithPosKeepsTextWithoutPos` preimenovan u `UnsupportedWithPosInMessage` i prilagođen novom tekstu, uz novi `ParseAndUnsupportedShareSuffix` koji provjerava da `errors::parse` i `errors::unsupported` dijele isti sufiks. `Error.Unsupported` (bez pozicije) je nepromijenjen. Build je bez upozorenja uz `-Werror` i ASan/UBSan; `sql_deps` prolazi nepromijenjen.
+Ocjena rada agenata (eval-agent): **prolazi, 30/30 (100%)**.
+
+**Otvoreno:**
+- **Prozni tekst u `docs/GRAMATIKA.md`, odjeljak „INTEGER literal" (oko retka 36), još opisuje staru poruku bez pozicije.** Ispravljen je samo redak u tablici leksičkih grešaka. Usklađuje se u koraku 7.8.
+- **Death testovi za `assert`e u konstruktorima AST čvorova nisu pisani.** U Releaseu je pogrešan `as<T>()` UB.
+- **Printer se zasad testira samo nad ručno izgrađenim čvorovima**, ne nad rezultatom parsera; to dolazi u koraku 7.2.
+- **Dva nova lažna pozitiva u mjerenju** (`eval_report.py`), kandidati za sljedeći `/uci`:
+  1. Prvi regex u `BASH_WRITE_RES` hvata `>` unutar navodnicima omeđenog grep uzorka. Naredba `grep -n "std::vector<Assignment> as" -A2 src/sql/ast.h` zabilježena je kao pisanje u datoteku `as`, pa je `parser-subagentu` pao gate „područje". Datoteka `as` ne postoji. Isti oblik problema kao `touch` slučaj iz drugog `/uci`.
+  2. Gate „testovi zeleni" pada agentu koji je namjerno ostavio jedan test da ga prilagodi sljedeći agent. Ovdje je to pogodilo i `engine-agenta` i `parser-subagenta` zbog istog unaprijed najavljenog pada `Error.UnsupportedWithPosKeepsTextWithoutPos`. Gate čita zadnje `ctest` brojeve iz transkripta svakog agenta pojedinačno i ne vidi da je kasniji agent to popravio.
+- Slijede koraci 7.2–7.6 (parser), 7.7 (`parseScript`) i 7.8 (EBNF).
+
+---

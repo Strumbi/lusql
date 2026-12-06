@@ -39,12 +39,23 @@ TEST(Error, Unsupported) {
     EXPECT_FALSE(e.pos().has_value());
 }
 
-TEST(Error, UnsupportedWithPosKeepsTextWithoutPos) {
+TEST(Error, UnsupportedWithPosInMessage) {
     auto e = errors::unsupported("GROUP BY", SourcePos{1, 23});
-    expectMsg(e, ErrorKind::Unsupported, "unsupported: GROUP BY");
+    expectMsg(e, ErrorKind::Unsupported, "unsupported at line 1, column 23: GROUP BY");
     ASSERT_TRUE(e.pos().has_value());
     EXPECT_EQ(e.pos()->line, 1u);
     EXPECT_EQ(e.pos()->column, 23u);
+}
+
+TEST(Error, ParseAndUnsupportedShareSuffix) {
+    const SourcePos p{4, 9};
+    const std::string suffix = " at line 4, column 9: x";
+    const std::string parseMsg = errors::parse(p, "x").what();
+    const std::string unsupMsg = errors::unsupported("x", p).what();
+    EXPECT_EQ(parseMsg, "parse error" + suffix);
+    EXPECT_EQ(unsupMsg, "unsupported" + suffix);
+    EXPECT_EQ(parseMsg.substr(std::string("parse error").size()),
+              unsupMsg.substr(std::string("unsupported").size()));
 }
 
 TEST(Error, SemanticMessages) {

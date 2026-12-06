@@ -40,8 +40,8 @@ enum class ErrorKind : std::uint8_t {
 std::string_view errorKindName(ErrorKind k) noexcept;
 
 // Bazna iznimka enginea. what() je gotova poruka bez prefiksa "error: "
-// (dodaje ga formatter). Pozicija ulazi u tekst samo kod parse greške;
-// kod ostalih vrsta, ako je zadana, dostupna je samo kroz pos().
+// (dodaje ga formatter). Pozicija ulazi u tekst kod parse greške i kod unsupported
+// greške sa zadanom pozicijom; kod ostalih vrsta, ako je zadana, dostupna je samo kroz pos().
 class LusqlError : public std::runtime_error {
   public:
     LusqlError(ErrorKind k, std::string message, std::optional<SourcePos> pos = std::nullopt);
@@ -84,6 +84,8 @@ class InternalError : public LusqlError {
 namespace errors {
 
 ParseError parse(SourcePos pos, std::string_view detail);
+// Bez pozicije: "unsupported: <feature>".
+// S pozicijom: "unsupported at line L, column C: <feature>" (isti oblik kao ParseError).
 LusqlError unsupported(std::string_view feature, std::optional<SourcePos> pos = std::nullopt);
 SemanticError noSuchTable(std::string_view name);
 SemanticError noSuchColumn(std::string_view name); // kvalificirano kako je napisano: "u.foo"

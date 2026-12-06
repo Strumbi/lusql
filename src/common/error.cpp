@@ -14,8 +14,11 @@ std::string withPrefix(std::string_view prefix, std::string_view detail) {
     return out;
 }
 
-std::string parseMessage(SourcePos pos, std::string_view detail) {
-    std::string out = "parse error at line ";
+// "<head> at line L, column C: <detail>"; jedino mjesto gdje se pozicija upisuje u tekst
+// (parse greška i unsupported sa zadanom pozicijom).
+std::string positionedMessage(std::string_view head, SourcePos pos, std::string_view detail) {
+    std::string out(head);
+    out += " at line ";
     out += std::to_string(pos.line);
     out += ", column ";
     out += std::to_string(pos.column);
@@ -62,7 +65,7 @@ LusqlError::LusqlError(ErrorKind k, std::string message, std::optional<SourcePos
     : std::runtime_error(std::move(message)), kind_(k), pos_(pos) {}
 
 ParseError::ParseError(SourcePos pos, std::string_view detail)
-    : LusqlError(ErrorKind::Parse, parseMessage(pos, detail), pos) {}
+    : LusqlError(ErrorKind::Parse, positionedMessage("parse error", pos, detail), pos) {}
 
 CorruptError::CorruptError(std::string_view detail)
     : LusqlError(ErrorKind::Corrupt, withPrefix("database corrupt: ", detail)) {}
@@ -77,7 +80,9 @@ ParseError parse(SourcePos pos, std::string_view detail) {
 }
 
 LusqlError unsupported(std::string_view feature, std::optional<SourcePos> pos) {
-    return LusqlError(ErrorKind::Unsupported, withPrefix("unsupported: ", feature), pos);
+    std::string msg = pos ? positionedMessage("unsupported", *pos, feature)
+                          : withPrefix("unsupported: ", feature);
+    return LusqlError(ErrorKind::Unsupported, std::move(msg), pos);
 }
 
 SemanticError noSuchTable(std::string_view name) {

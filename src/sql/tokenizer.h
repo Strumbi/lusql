@@ -9,12 +9,26 @@
 
 namespace lusql {
 
+// JEDINO pravilo brojanja redaka i stupaca u projektu (dijele ga Tokenizer i parseScript):
+// pomiče p preko jednog bajta c. '\n' prelazi u novi redak (stupac 1), '\r' ne pomiče
+// ništa (pa je "\r\n" jedan prijelaz), a svaki drugi bajt (i tab, i bajt >= 0x80) je
+// jedan stupac.
+constexpr void advancePos(SourcePos& p, char c) noexcept {
+    if (c == '\n') {
+        ++p.line;
+        p.column = 1;
+    } else if (c != '\r') {
+        ++p.column;
+    }
+}
+
 // Ručno pisani leksički analizator (§3). Pozicije su 1-based, a stupac se broji
 // u bajtovima (tab i svaki bajt >= 0x80 vrijede po jedan stupac).
 class Tokenizer {
   public:
-    // sql mora živjeti dulje od Tokenizera.
-    explicit Tokenizer(std::string_view sql) noexcept;
+    // sql mora živjeti dulje od Tokenizera. origin je pozicija prvog bajta sql-a u
+    // izvornom tekstu (zadano {1,1}); npr. za naredbu izrezanu iz skripte.
+    explicit Tokenizer(std::string_view sql, SourcePos origin = {}) noexcept;
 
     // Sljedeći token. Baca ParseError (i LusqlError Unsupported za decimalne literale).
     // Nakon Eof stalno vraća Eof.
@@ -41,7 +55,7 @@ class Tokenizer {
     Token lexOperator();
 };
 
-// Cijeli ulaz u tokene; zadnji element je uvijek Eof.
-std::vector<Token> tokenize(std::string_view sql);
+// Cijeli ulaz u tokene; zadnji element je uvijek Eof. origin kao kod Tokenizera.
+std::vector<Token> tokenize(std::string_view sql, SourcePos origin = {});
 
 } // namespace lusql

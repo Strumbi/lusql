@@ -159,7 +159,7 @@ lusql/
 
 ## Faza 7 — AST i parser (§3, §4)
 
-- [ ] 1. Nepromjenjivi AST čvorovi (`const` članovi, `std::unique_ptr<const Expr>` / `shared_ptr<const>`):
+- [x] 1. Nepromjenjivi AST čvorovi (`const` članovi, `std::unique_ptr<const Expr>` / `shared_ptr<const>`):
    - Izrazi: `Literal`, `ColumnRef{qualifier?, name}`, `Compare`, `And`, `Or`, `Not`(opcionalno), `IsNull{negated}`, `Between`.
    - Naredbe: `CreateTable`, `DropTable{ifExists}`, `AlterAddColumn`, `CreateIndex{using}`, `Insert{columns?, rows}`, `Update{assignments, where?}`, `Delete{where?}`, `Select{projections|*, from, joins[], where?}`.
 - [ ] 2. Recursive-descent parser za naredbe; **precedence climbing** za izraze: `OR` < `AND` < (usporedbe, `IS [NOT] NULL`, `BETWEEN`) < primarni (literal, stupac, zagrade).
