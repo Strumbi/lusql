@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""commit-msg: poruka mora završiti doslovnim Co-Authored-By retkom iz CLAUDE.md.
+
+Zašto postoji: commit-agent je jednom upisao ime vlastitog modela
+(`Co-Authored-By: Claude Haiku 4.5`) iako `commit-agent.md` to izrijekom zabranjuje.
+Pravilo je dakle postojalo, ali ga ništa nije provodilo. Ispravak nakon pusha više
+nije moguć bez `--force`, koji je u ovom repou zabranjen, pa se greška hvata ovdje.
+
+Uvedeno kroz /uci 2026-12-06 (compliance gap, ne lekcija).
+
+Aktivacija (jednom po klonu, jer core.hooksPath nije praćen u gitu):
+    git config core.hooksPath .githooks
+"""
+import re
+import sys
+
+OCEKIVANO = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+# Prepoznaje svaki Co-Authored-By redak, da se krivi potpis razlikuje od commita bez potpisa.
+TRAILER_RE = re.compile(r"(?im)^\s*Co-Authored-By:.*$")
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        return 0
+    try:
+        with open(sys.argv[1], encoding="utf-8") as f:
+            poruka = f.read()
+    except OSError:
+        return 0  # ne blokiraj commit zbog greške u samom hooku
+
+    # Merge, revert i fixup commitove ne diramo: poruku generira git, a ne agent.
+    prvi = next((r for r in poruka.splitlines() if r.strip()), "")
+    if prvi.startswith(("Merge ", "Revert ", "fixup!", "squash!")):
+        return 0
+
+    trailers = TRAILER_RE.findall(poruka)
+    if any(t.strip() == OCEKIVANO for t in trailers):
+        return 0
+
+    print("commit-msg: poruka nema propisani Co-Authored-By redak.", file=sys.stderr)
+    print(f"  očekivano: {OCEKIVANO}", file=sys.stderr)
+    if trailers:
+        for t in trailers:
+            print(f"  nađeno:    {t.strip()}", file=sys.stderr)
+        print("  Ime modela se NE zamjenjuje imenom modela koji radi commit (CLAUDE.md).",
+              file=sys.stderr)
+    else:
+        print("  nađeno:    (nijedan Co-Authored-By redak)", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
