@@ -28,6 +28,7 @@ add_executable(lusql_tests
   unit/smoke_test.cpp
   unit/storage_engine_test.cpp
   unit/storage_index_test.cpp
+  unit/tokenizer_test.cpp
   unit/tri_test.cpp
   unit/type_test.cpp
   unit/value_test.cpp
@@ -73,4 +74,12 @@ add_test(NAME index_deps
           -DMODULE=index
           "-DALLOWED="
           "-DALLOWED_PREFIXES=index/|common/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+
+# Korak 6.x: sql (tokenizer, kasnije parser) smije ovisiti samo o common/ i lusql/.
+add_test(NAME sql_deps
+  COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/sql
+          -DMODULE=sql
+          "-DALLOWED="
+          "-DALLOWED_PREFIXES=sql/|common/|lusql/"
           -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
