@@ -102,7 +102,8 @@ def spoji(zapisi):
             run["t_stop"] = r.get("ts")
             for k in ("verdict", "msg_head", "tests_run", "test_counts", "build_ok",
                       "permission_denied", "tokens_in", "tokens_out", "files_touched",
-                      "files_written", "files_read", "bash_cmds", "tools"):
+                      "files_written", "files_read", "files_shell_written", "files_mtime",
+                      "bash_cmds", "tools"):
                 if r.get(k) is not None:
                     run[k] = r[k]
             run["schema"] = r.get("v")

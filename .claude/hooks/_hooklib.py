@@ -15,7 +15,12 @@ import time
 # eval_report.py čita kroz fallback i označava kao nepouzdane za gate "područje".
 # v3: dodan files_shell_written (pisanje kroz shell, odvojeno od pisanja alatima), pa gate
 # "pisanje alatima" zna razlikovati "nije bilo" od "nije mjereno".
-SCHEMA = 3
+# v4: `touch` i uređaji (/dev/*) izbačeni iz files_written; `touch` ide u novo polje
+# files_mtime, koje gate ne ocjenjuje, jer mijenja mtime a ne sadržaj. Zapisi v<=3 mogu
+# imati metu `touch`-a u files_written, pa im gate "područje" ondje daje lažni pad
+# (povijest se ne prepisuje — vidi LOG.md). files_mtime NIJE v1 polje files_touched,
+# koje je značilo čitanje i pisanje pomiješano.
+SCHEMA = 4
 
 PHASE_RE = re.compile(r"^## Faza (\d+)\s*[—-]\s*(.*)$")
 SUB_RE = re.compile(r"^### (\d+[a-z])\.")

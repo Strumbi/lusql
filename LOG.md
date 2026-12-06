@@ -1044,3 +1044,27 @@ Ocjena rada agenata (eval-agent): **prolazi, 15/16 (94%)**. Sudac je potvrdio da
 **Otvoreno:** Gate „područje" više ne štiti root `CMakeLists.txt` od šire izmjene od dodavanja izvora u `lusql_core`; na to sada pazi pregled diffa i `test-agent`. Ako se pokaže da je to premalo, sljedeći `/uci` može uvesti uži gate (npr. dopustiti implementatoru samo izmjene unutar popisa izvora).
 
 ---
+
+## 2026-12-06 — Drugi /uci: nijedna lekcija, dva ispravka mjerenja
+
+**Što je napravljeno:** Drugi `/uci` obradio je 236 zapisa (prvi je obradio prvih 165). Novi zapisi pokrivaju fazu 6 i posao nakon nje. **Nijedan kandidat nije dosegao prag** (3 pojave istog obrasca kod istog agenta u 2 različita koraka), pa nijedna lekcija nije upisana. Nijedna lekcija nije povučena; `L-TE-001` se aktivira tek u sljedećoj sesiji, pa je prerano suditi o njoj.
+
+**Odbačeni kandidati:** `docs-agent` dopisuje u `LOG.md` heredocom (4 pojave): nijedno pravilo to ne zabranjuje, a `clang-format` ne igra ulogu u `.md` datotekama, pa to nije ni lekcija ni compliance gap. Dvostruki pozivi `engine-agenta` unutar istog koraka: istraživanje bez ijedne napisane datoteke, dvoprolazni pošten rad, a ne obrazac greške.
+
+**Ispravak 1 — `touch` se više ne broji kao pisanje.** `test-agent` je pri provjeri PR-a #17 pokrenuo `touch` nad `src/sql/tokenizer.cpp` da iznudi ponovno prevođenje i provjeri upozorenja. Sadržaj nije promijenjen, ali je hook `touch` svrstavao u `files_written`, pa su pali gateovi „područje" i „ne dira src/". `touch` je izdvojen iz `BASH_WRITE_RES` u novi `BASH_MTIME_RES` i bilježi se u novo polje `files_mtime`, koje gate ne ocjenjuje. Usput su izbačene i putanje `/dev/*`, jer je `2>/dev/null` preusmjeravanje, a ne pisanje. Zajednička logika razrješavanja putanja izdvojena je u `bash_targets(cmd, regexes)`.
+
+Novo polje je namjerno nazvano `files_mtime`, a **ne** `files_touched`: to je ime v1 polja u kojem su čitanje i pisanje bili pomiješani, pa bi ponovna upotreba iskrivila tumačenje starih zapisa. `SCHEMA` je podignuta s 3 na 4.
+
+**Ispravak 2 (ozbiljniji) — gate „pisanje alatima" nikad ništa nije mjerio.** Polje `files_shell_written` uvedeno je u prvom `/uci` i hook ga uredno piše (23 zapisa ga imaju, 9 nepraznih), ali ga funkcija koja spaja zapise po `agent_id` u `eval_report.py` **nije prenosila** u objedinjeni zapis. Gate ga je zato čitao kao prazno i svakom zapisu davao ✓ „datoteke pisane alatima Write/Edit". Gate uveden baš zato da provede lekciju `L-TE-001` dakle je od početka davao vakuumski prolaz, a `CLAUDE.md` zabranjuje da „Nije mjereno" izgleda kao „prošlo". Polje je dodano u popis za prijenos. Nakon ispravka 7 zapisa taj gate **stvarno** prolazi.
+
+**Povijest se ne prepisuje.** Ispravak hooka vrijedi samo za buduće zapise. Jedan stari zapis (`test-agent`, `ac2977749ca743760`, oznaka koraka 7.1) i dalje pada na tri gatea („područje", „ne dira src/" i sada „pisanje alatima") zbog iste `touch` putanje. Ukupan broj palih gateova u povijesti time je 6 → 7. Korisnik je odlučio ostaviti zapis kakav jest, jer vjerno bilježi što je naredba učinila.
+
+**Napomena za sljedeći `/uci` (važno):** zapis `ac2977749ca743760` je **poznati lažni pozitiv**. `learn-agent` mora dobiti tu napomenu u promptu, inače će te tri pojave brojati kao dokaz obrasca i predložiti lekciju na temelju radnje koja nije bila greška.
+
+**Druga napomena za sljedeći `/uci` — pripisivanje koraka.** Hook poziv pripisuje prvom neoznačenom koraku u PLAN.md. Sav posao nakon što je faza označena gotovom (push, PR, merge, chore grane) zato nosi oznaku **sljedeće** faze. U ovim zapisima oznaka „korak 7.1" ne znači da je itko radio na fazi 7: faza 7 nije započeta. To iskrivljuje brojanje „u koliko različitih koraka" pri provjeri praga.
+
+**Provjereno:** `py_compile` prolazi za sve datoteke u `.claude/hooks/` i `.claude/tools/`; samotest `eval_capture.py --selftest` izlazi s 0, stdout je prazan, a dnevnik ostaje na 236 redaka (zaštita od kontaminacije drži); `eval_report.py` radi bez argumenata i s `--sve`.
+
+**Otvoreno:** Gate i dalje ne razlikuje odobrenu destruktivnu naredbu od neodobrene, a gate „build prošao" pamti zadnji build iz transkripta, koji može biti međubuild. Oboje je kandidat za sljedeći `/uci` (preneseno iz prvog prolaska, još neriješeno).
+
+---
