@@ -11,7 +11,13 @@ FetchContent_MakeAvailable(googletest)
 
 # Jedna datoteka po modulu; novi moduli se dodaju u ovaj popis.
 add_executable(lusql_tests
+  unit/analyzer_scope_test.cpp
   unit/ast_test.cpp
+  unit/binder_ddl_test.cpp
+  unit/binder_dml_test.cpp
+  unit/binder_rebind_test.cpp
+  unit/binder_select_test.cpp
+  unit/binder_types_test.cpp
   unit/catalog_serialize_test.cpp
   unit/catalog_storage_index_test.cpp
   unit/catalog_test.cpp
@@ -85,4 +91,14 @@ add_test(NAME sql_deps
           -DMODULE=sql
           "-DALLOWED="
           "-DALLOWED_PREFIXES=sql/|common/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+
+# Korak 8.7: analyzer smije ovisiti samo o sql/ast.h, catalog/, common/ i lusql/ — nikad o
+# storage/, index/, planner/, executor/, engine/ ni sql/parser.h. Strukturni dokaz da binder
+# ne može dotaknuti redove prije izvršavanja.
+add_test(NAME analyzer_deps
+  COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/analyzer
+          -DMODULE=analyzer
+          "-DALLOWED=sql/ast.h"
+          "-DALLOWED_PREFIXES=analyzer/|common/|lusql/|catalog/"
           -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)

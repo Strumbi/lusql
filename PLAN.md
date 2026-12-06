@@ -176,15 +176,15 @@ lusql/
 
 ## Faza 8 — Analyzer / Binder (§5)
 
-- [ ] 1. `Binder` prima AST + `Catalog`, vraća **bound** strukturu:
+- [x] 1. `Binder` prima AST + `Catalog`, vraća **bound** strukturu:
    - `BoundColumn { tableSlot, columnIndex, type }` — imena se pretvaraju u pozicije **jednom**.
    - `BoundExpr` s pridruženim tipom rezultata (Boolean za predikate).
-- [ ] 2. Razrješavanje imena: tablica postoji, alias jedinstven, stupac postoji; nekvalificirani stupac u više tablica → `ambiguous column: x`.
-- [ ] 3. Provjera tipova odozdo prema gore: usporedba samo kompatibilnih tipova (`INTEGER > TEXT` → greška tipa), `WHERE` mora biti Boolean, `SET col = expr` mora odgovarati tipu stupca, `NULL` literal je kompatibilan sa svime.
-- [ ] 4. `INSERT`: broj vrijednosti == broj (navedenih) stupaca, tipovi odgovaraju, nepoznati stupci u listi, duplikati u listi stupaca; nenavedeni stupci → NULL.
-- [ ] 5. DDL validacije (tablica postoji/ne postoji, dupli stupac, nepoznat tip, indeks na nepostojećem stupcu).
-- [ ] 6. Binding se radi **pri svakom `execute()`** (nema keša planova → nema problema s DDL-om; zapisati u LOG).
-- [ ] 7. Garancija: sve greške se otkrivaju prije nego executor dotakne ijedan red.
+- [x] 2. Razrješavanje imena: tablica postoji, alias jedinstven, stupac postoji; nekvalificirani stupac u više tablica → `ambiguous column: x`.
+- [x] 3. Provjera tipova odozdo prema gore: usporedba samo kompatibilnih tipova (`INTEGER > TEXT` → greška tipa), `WHERE` mora biti Boolean, `SET col = expr` mora odgovarati tipu stupca, `NULL` literal je kompatibilan sa svime.
+- [x] 4. `INSERT`: broj vrijednosti == broj (navedenih) stupaca, tipovi odgovaraju, nepoznati stupci u listi, duplikati u listi stupaca; nenavedeni stupci → NULL.
+- [x] 5. DDL validacije (tablica postoji/ne postoji, dupli stupac, nepoznat tip, indeks na nepostojećem stupcu).
+- [x] 6. Binding se radi **pri svakom `execute()`** (nema keša planova → nema problema s DDL-om; zapisati u LOG).
+- [x] 7. Garancija: sve greške se otkrivaju prije nego executor dotakne ijedan red.
 
 **Testovi:** sve greške iz §12; ambiguous u joinu iz fixturea; `UPDATE users SET age = 'x'` → greška tipa.
 
@@ -221,6 +221,7 @@ lusql/
 - [ ] 3. DDL atoman: validira se kompletno prije bilo kakve promjene catalog/storagea.
 
 **Testovi:** svaki operator zasebno; re-open; join s NULL ključevima i višestrukim podudaranjima; identični rezultati s indeksom i bez (§8); plan za upite iz fixturea.
+**Prijenos iz faze 8:** end-to-end dokaz da neuspjela naredba ne pročita nijedan red i ne promijeni nijedan redak, te da `Engine::execute` ne kešira planove. Oboje je nedokazivo prije executora; faza 8 ima samo strukturni dokaz (ctest `analyzer_deps` i `BinderDoesNotMutateCatalog`).
 
 ---
 

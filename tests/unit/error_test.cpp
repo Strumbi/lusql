@@ -76,6 +76,13 @@ TEST(Error, SemanticMessages) {
               "index already exists: idx_t_a");
 }
 
+TEST(Error, DuplicateAliasMessage) {
+    auto e = errors::duplicateAlias("u");
+    expectMsg(e, ErrorKind::DuplicateAlias, "duplicate table alias: u");
+    EXPECT_FALSE(e.pos().has_value());
+    EXPECT_EQ(errorKindName(ErrorKind::DuplicateAlias), "duplicate_alias");
+}
+
 TEST(Error, InternalMessage) {
     expectMsg(errors::internal("x"), ErrorKind::Internal, "internal error: x");
 }
