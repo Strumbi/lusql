@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "common/compare.h"
+#include "common/ident.h"
 #include "lusql/error.h"
 #include "lusql/type.h"
 
@@ -75,26 +76,14 @@ std::string writtenName(const ast::ColumnRef& c) {
     return out;
 }
 
-const char* stmtKindName(ast::StmtKind k) noexcept {
-    switch (k) {
-    case ast::StmtKind::CreateTable:
-        return "CreateTable";
-    case ast::StmtKind::DropTable:
-        return "DropTable";
-    case ast::StmtKind::AlterAddColumn:
-        return "AlterAddColumn";
-    case ast::StmtKind::CreateIndex:
-        return "CreateIndex";
-    case ast::StmtKind::Insert:
-        return "Insert";
-    case ast::StmtKind::Update:
-        return "Update";
-    case ast::StmtKind::Delete:
-        return "Delete";
-    case ast::StmtKind::Select:
-        return "Select";
+IndexKind toIndexKind(ast::IndexMethod m) noexcept {
+    switch (m) {
+    case ast::IndexMethod::Hash:
+        return IndexKind::Hash;
+    case ast::IndexMethod::BTree:
+        return IndexKind::BTree;
     }
-    return "?";
+    return IndexKind::Hash; // nedostižno za valjane enum vrijednosti
 }
 
 } // namespace
@@ -203,14 +192,13 @@ bound::BoundStmtPtr Binder::bind(const ast::Statement& stmt) const {
     case ast::StmtKind::Update:
         return bindUpdate(stmt.as<ast::Update>());
     case ast::StmtKind::CreateTable:
+        return bindCreateTable(stmt.as<ast::CreateTable>());
     case ast::StmtKind::DropTable:
+        return bindDropTable(stmt.as<ast::DropTable>());
     case ast::StmtKind::AlterAddColumn:
-    case ast::StmtKind::CreateIndex: {
-        std::string detail = "binder: ";
-        detail += stmtKindName(stmt.kind());
-        detail += " not implemented";
-        throw errors::internal(detail);
-    }
+        return bindAlterAddColumn(stmt.as<ast::AlterAddColumn>());
+    case ast::StmtKind::CreateIndex:
+        return bindCreateIndex(stmt.as<ast::CreateIndex>());
     }
     throw errors::internal("binder: unknown statement kind");
 }
@@ -264,6 +252,66 @@ bound::BoundStmtPtr Binder::bindSelect(const ast::Select& s) const {
 
     return std::make_unique<bound::BoundSelect>(scope.release(), std::move(ons), std::move(where),
                                                 std::move(output));
+}
+
+bound::BoundStmtPtr Binder::bindCreateTable(const ast::CreateTable& c) const {
+    // 1. Tablica ne smije postojati.
+    if (catalog_.hasTable(c.table)) {
+        throw errors::tableExists(c.table);
+    }
+    // 2. Stupci slijeva nadesno: prvo ponovljeno ime, pa nepoznat tip (isti redoslijed kao
+    //    Catalog::createTable, tablica prije duplikata).
+    std::vector<ColumnDef> columns;
+    columns.reserve(c.columns.size());
+    for (const ast::ColumnDef& col : c.columns) {
+        for (const ColumnDef& prev : columns) {
+            if (identEquals(prev.name, col.name)) {
+                throw errors::duplicateColumn(col.name);
+            }
+        }
+        columns.push_back(ColumnDef{col.name, requireType(col.typeName)});
+    }
+    return std::make_unique<bound::BoundCreateTable>(c.table, std::move(columns));
+}
+
+bound::BoundStmtPtr Binder::bindDropTable(const ast::DropTable& d) const {
+    const TableSchema* s = catalog_.findTable(d.table);
+    if (s == nullptr) {
+        if (!d.ifExists) {
+            throw errors::noSuchTable(d.table);
+        }
+        return std::make_unique<bound::BoundDropTable>(d.table, false); // IF EXISTS: no-op
+    }
+    return std::make_unique<bound::BoundDropTable>(s->name, true);
+}
+
+bound::BoundStmtPtr Binder::bindAlterAddColumn(const ast::AlterAddColumn& a) const {
+    // Tablica, ponovljeno ime, nepoznat tip (isti redoslijed kao Catalog::addColumn).
+    TableSchema schema = snapshot(a.table);
+    if (schema.columnIndex(a.column.name)) {
+        throw errors::duplicateColumn(a.column.name);
+    }
+    ColumnDef column{a.column.name, requireType(a.column.typeName)};
+    return std::make_unique<bound::BoundAlterAddColumn>(std::move(schema), std::move(column));
+}
+
+bound::BoundStmtPtr Binder::bindCreateIndex(const ast::CreateIndex& c) const {
+    // Tablica, stupac, pa ime indeksa (isti redoslijed kao Catalog::createIndex).
+    TableSchema schema = snapshot(c.table);
+    const auto idx = schema.columnIndex(c.column);
+    if (!idx) {
+        throw errors::noSuchColumn(c.column);
+    }
+    // Ime indeksa je jedinstveno globalno, preko svih tablica.
+    for (const TableSchema* t : catalog_.tables()) {
+        for (const IndexDef& ix : t->indexes) {
+            if (identEquals(ix.name, c.index)) {
+                throw errors::indexExists(c.index);
+            }
+        }
+    }
+    return std::make_unique<bound::BoundCreateIndex>(c.index, std::move(schema), *idx,
+                                                     toIndexKind(c.method));
 }
 
 bound::BoundStmtPtr Binder::bindInsert(const ast::Insert& ins) const {

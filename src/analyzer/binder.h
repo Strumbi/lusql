@@ -12,6 +12,10 @@
 //   INSERT: tablica; lista stupaca slijeva nadesno (nepoznat, pa ponovljen); zatim svaki red
 //   redom: broj vrijednosti, pa izrazi slijeva nadesno (prazan opseg) i provjera dodjele.
 //   UPDATE: tablica; dodjele slijeva nadesno (stupac, ponovljen, desna strana, dodjela); WHERE.
+//   DDL prati redoslijed Cataloga: CREATE TABLE: tablica postoji, pa stupci slijeva nadesno
+//   (ponovljen, pa nepoznat tip); DROP TABLE: ne postoji (uz IF EXISTS no-op); ALTER ADD COLUMN:
+//   tablica, ponovljen, tip; CREATE INDEX: tablica, stupac, ime indeksa (globalno).
+//   DDL se samo validira; Catalog mijenja executor.
 //
 // Pravila tipova (jedan izvor: comparable() i assignable() iz common/compare.h):
 // - netipizirani NULL literal prolazi svaku provjeru;
@@ -53,6 +57,10 @@ class Binder {
     bound::BoundStmtPtr bindDelete(const ast::Delete& d) const;
     bound::BoundStmtPtr bindInsert(const ast::Insert& ins) const;
     bound::BoundStmtPtr bindUpdate(const ast::Update& u) const;
+    bound::BoundStmtPtr bindCreateTable(const ast::CreateTable& c) const;
+    bound::BoundStmtPtr bindDropTable(const ast::DropTable& d) const;
+    bound::BoundStmtPtr bindAlterAddColumn(const ast::AlterAddColumn& a) const;
+    bound::BoundStmtPtr bindCreateIndex(const ast::CreateIndex& c) const;
 
     // Snimka sheme ili noSuchTable(name kako je napisano).
     TableSchema snapshot(std::string_view name) const;

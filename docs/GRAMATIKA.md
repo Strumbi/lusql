@@ -247,16 +247,19 @@ Napomene:
   Iza imena tipa smiju doći samo `,` ili `)`.
 - **`VALUES` i desna strana `SET` su opći izrazi** (`expr`), ne samo literali: `INSERT INTO t VALUES (a = 1)` i
   `UPDATE t SET a = b = 1` (= `a := (b = 1)`) su sintaktički ispravni. Što je u njima dopušteno, sužava analyzer
-  (faza 8); npr. u `VALUES` nema tablice u opsegu, pa referenca na stupac ondje ne može biti razriješena.
+  (faza 8); u `VALUES` nema tablice u opsegu, pa se referenca na stupac ondje ne može razriješiti i analyzer daje
+  `no such column: x` (`INSERT INTO users VALUES (id, 'a', 1, 1)` → `no such column: id`, a `… VALUES (u.id, …)` →
+  `no such column: u.id`).
 - **Projekcija je samo `*` ili popis stupaca** (`name` ili `kvalifikator.name`), bez izraza, literala i aliasa.
   `*` se ne može kombinirati sa stupcima: prva stavka je `*` ili stupac, a svaka iza zareza samo stupac
   (`SELECT a, * FROM t` daje `expected column name, found '*'`, a `SELECT * , a FROM t` daje
   `expected FROM, found ','`).
-- **`JOIN` = `INNER JOIN`**. Uvjet `ON` je obavezan i može biti bilo koji `expr`; ograničenje na jednakost (§4) nije
-  sintaktičko.
+- **`JOIN` = `INNER JOIN`**. Uvjet `ON` je obavezan i može biti bilo koji `expr`. Ograničenje na jednakost nije ni
+  sintaktičko ni semantičko (odluka u fazi 8): analyzer prihvaća bilo koji BOOLEAN izraz, npr. `ON u.city_id > c.id` i
+  `ON u.city_id = c.id AND u.age > 30`.
 - **Alias tablice** radi sa i bez `AS` (`FROM users u` i `FROM users AS u` daju isti AST).
 - **Predznak** `+`/`-` dopušten je samo neposredno ispred INTEGER literala (razmak smije biti između: `- 5` je `-5`);
-  `+5` daje literal 5. Bilo koji drugi `+ - * /` je `unsupported: arithmetic`.
+  `+5` daje literal 5. Bilo koji drugi `+ - * /` daje grešku `unsupported at line L, column C: arithmetic`.
 - **Usporedba i `BETWEEN` imaju primarne operande.** Složeniji operand mora biti u zagradama:
   `(a = 1) = TRUE` je sintaktički ispravan, a `a = b IS NULL` nije (`unexpected keyword IS`).
 - **Logički operandi nisu sintaktički ograničeni na predikate**: `WHERE a` i `WHERE a OR b` parsiraju se; da je izraz
@@ -299,7 +302,7 @@ Lanac se može napisati samo eksplicitno, zagradama: `(a = b) = c`.
 eksplicitno očekuje `AND` koji pripada `BETWEEN`-u, a zatim čita gornju granicu, opet kao primarni izraz. Tek sljedeći
 `AND` vidi razina 2 kao logički operator. Zato `a BETWEEN 1 AND 10 AND b = 2` daje
 `(AND (BETWEEN a 1 10) (= b 2))`. Granica smije biti zagrađeni izraz (`a BETWEEN (1) AND (2)`), a aritmetika u granici
-daje `unsupported: arithmetic`.
+daje `unsupported at line L, column C: arithmetic`.
 
 ---
 
@@ -338,7 +341,8 @@ DELETE FROM t;                                  -- briše sve retke, tablica ost
 
 - `INSERT` prima jedan ili više redaka; popis stupaca je opcionalan. Broj vrijednosti i tipove provjerava analyzer.
 - `UPDATE` prima jedno ili više dodjeljivanja odvojenih zarezom; `WHERE` je opcionalan.
-- `DELETE FROM t` bez `WHERE` je sintaktički ispravan i (prema §4) briše sve retke, a tablica ostaje.
+- `DELETE FROM t` bez `WHERE` je sintaktički ispravan i briše **sve** retke, a tablica ostaje (u bound strukturi
+  analyzera `where == nullptr`).
 
 ### SELECT
 
@@ -361,7 +365,8 @@ JOIN cities c ON u.city_id = c.id
 JOIN orders o ON o.user_id = u.id;
 ```
 
-- `SELECT *` (prema §4) vraća sve stupce redoslijedom deklaracije; popis stupaca određuje podskup i redoslijed.
+- `SELECT *` se širi po **redoslijedu deklaracije** stupaca, a u joinu po redoslijedu tablica u `FROM`/`JOIN`; popis
+  stupaca određuje podskup i redoslijed.
 - `JOIN` i `INNER JOIN` su isto. Alias tablice radi sa i bez `AS`. Broj `JOIN`-ova nije ograničen (N-way join).
 - Stupac može biti kvalificiran imenom tablice ili aliasom (`u.name`); dvosmislenost provjerava analyzer.
 - AST za prvi join primjer: `(SELECT (u.name c.name) (FROM users u) (JOIN cities c (= u.city_id c.id)) (WHERE (> u.age 20)))`.
@@ -433,7 +438,7 @@ Rezervirana riječ izvan opsega ne daje uvijek `unsupported`. Odlučuje mjesto n
 | `SELECT * FROM t ORDER BY a` | `unsupported at line 1, column 17: ORDER BY` |
 
 - **Na mjestu imena** (iza `TABLE`, `INDEX`, `ON`, `INTO`, `UPDATE`, `FROM`, `JOIN`, `AS`, `.` te u popisu stupaca
-  `INSERT`-a i `SET`-a) korisnik je očito htio napisati ime. Poruka `unsupported: ORDER BY` bila bi ondje zbunjujuća,
+  `INSERT`-a i `SET`-a) korisnik je očito htio napisati ime. Poruka `unsupported at line L, column C: ORDER BY` bila bi ondje zbunjujuća,
   jer nitko nije pokušao sortirati; korisna je informacija da je `order` rezervirana riječ, pa se ne može koristiti
   kao ime. Zato se baca parse greška `expected <što>, found reserved word <RIJEČ>`.
 - **Na početku definicije stupca** rezervirana riječ je najčešće ograničenje na razini tablice
@@ -503,7 +508,10 @@ unsupported: <konstrukcija>          -- kad pozicija nije poznata
 Parser i tokenizer uvijek daju oblik s pozicijom; oblik bez pozicije postoji u `errors::unsupported` za pozivatelje
 koji je nemaju. Popis konstrukcija je u [Izvan opsega](#izvan-opsega).
 
-**Semantičke greške** daje analyzer (faza 8), a ne parser. Tekstovi su definirani u `src/common/error.cpp`:
+**Semantičke greške** daje analyzer (faza 8), a ne parser. Sve otkriva **prije izvršavanja** i, za razliku od parse
+grešaka, **nemaju poziciju**. Unutar jedne naredbe pobjeđuje **prva** greška, deterministički. Za `SELECT` je redoslijed:
+tablice redom (za svaku postojanje, pa jedinstvenost kvalifikatora) → projekcije slijeva nadesno → `ON` uvjeti redom →
+`WHERE`. Tekstovi su definirani u `src/common/error.cpp`:
 
 | Vrsta | Poruka |
 |---|---|
@@ -516,6 +524,10 @@ koji je nemaju. Popis konstrukcija je u [Izvan opsega](#izvan-opsega).
 | greška tipa | `type mismatch: <detalj>` |
 | krivi broj vrijednosti | `wrong number of values: expected N, got M` |
 | indeks već postoji | `index already exists: x` |
+| dupli kvalifikator tablice | `duplicate table alias: x` (vrsta `duplicate_alias`) |
+
+`duplicate table alias` nastaje kad dva kvalifikatora u `FROM`/`JOIN` imaju isto ime neovisno o velikim i malim slovima
+(`FROM users JOIN users`, `FROM users c JOIN cities c`). Self-join s različitim aliasima je dopušten.
 
 ---
 
@@ -551,7 +563,7 @@ Pravila:
 - **INT64_MIN se ne može napisati kao literal.** Tokenizer ne vidi unarni minus, pa `-9223372036854775808` daje
   `integer literal out of range: 9223372036854775808` (pozicija prve znamenke). Najmanji literal je
   `-9223372036854775807`.
-- **Predznak samo ispred INTEGER literala.** `-5` i `+5` su literali, ali `a - 1` daje `unsupported: arithmetic`, kao i
+- **Predznak samo ispred INTEGER literala.** `-5` i `+5` su literali, ali `a - 1` daje `unsupported at line L, column C: arithmetic`, kao i
   `-(1)` i `- -5`.
 - **Najveća visina izraza je 200** (`kMaxExprDepth` u `src/sql/parser.h`); dublji izraz daje parse grešku
   `expression nested too deeply`. Visina se računa po stvarnom stablu (list = 1, čvor = 1 + najveća visina djeteta),
@@ -563,7 +575,11 @@ Pravila:
   umjesto da da grešku.
 - **`IS TRUE` / `IS FALSE` nisu podržani** i daju parse grešku `expected NULL, found keyword TRUE`, a ne `unsupported`.
 - **`CREATE TABLE t (a INTEGER NULL)`** daje parse grešku `expected ',' or ')', found keyword NULL`, a ne
-  `unsupported: constraints` (`constraints` daje samo `NOT` iza tipa i `CONSTRAINT`).
-- **`FROM f(1)`** daje `unexpected '('`, a ne `unsupported: functions`, jer je `f` valjano ime tablice; `(` se vidi tek
+  `unsupported at line L, column C: constraints` (`constraints` daje samo `NOT` iza tipa i `CONSTRAINT`).
+- **`FROM f(1)`** daje `unexpected '('`, a ne `unsupported at line L, column C: functions`, jer je `f` valjano ime tablice; `(` se vidi tek
   iza kraja `FROM` dijela.
 - **Nema identifikatora u dvostrukim navodnicima**, pa rezervirana riječ nikako ne može biti ime.
+- **Nema DOUBLE literala.** Parser odbija decimalne literale (`unsupported at line 1, column 33: decimal literals`), a
+  `comparable()` ne dopušta INTEGER↔DOUBLE. DOUBLE stupac je u `WHERE`-u zato usporediv samo s drugim DOUBLE stupcem ili
+  s NULL-om: `WHERE d > 1` daje `type mismatch: DOUBLE > INTEGER`. Posljedica je odluke iz faze 2; rješenje bi bilo
+  samo u `comparable()` i `compare()`.

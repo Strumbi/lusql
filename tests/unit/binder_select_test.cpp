@@ -149,21 +149,6 @@ TEST_F(BinderSelect, OnAcceptsNonEquality) {
     EXPECT_NO_THROW(bind("SELECT * FROM users u JOIN cities c ON u.city_id = c.id AND u.age > 30"));
 }
 
-TEST_F(BinderSelect, NotImplementedStatementsAreInternalErrors) {
-    // Dokumentira granicu komada K2 (samo DDL); ukloniti kad stigne K3.
-    const char* ddl[] = {"CREATE TABLE z (a INTEGER)", "DROP TABLE users",
-                         "ALTER TABLE users ADD COLUMN z INTEGER",
-                         "CREATE INDEX ix ON users (age) USING HASH"};
-    for (const char* sql : ddl) {
-        try {
-            bind(sql);
-            ADD_FAILURE() << sql;
-        } catch (const LusqlError& e) {
-            EXPECT_EQ(e.kind(), ErrorKind::Internal) << sql;
-        }
-    }
-}
-
 TEST_F(BinderSelect, BindDoesNotMutateCatalog) {
     const auto before = *cat.findTable("users");
     bind(kJoinUC);
