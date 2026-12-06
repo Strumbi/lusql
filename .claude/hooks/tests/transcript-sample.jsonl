@@ -1,0 +1,11 @@
+{"type":"assistant","message":{"usage":{"input_tokens":1200,"output_tokens":90},"content":[{"type":"text","text":"Krećem."},{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"src/index/hash_index.h"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"#pragma once\n"}]}}
+{"type":"assistant","message":{"usage":{"input_tokens":1400,"output_tokens":120},"content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":"src/index/hash_index.cpp","old_string":"a","new_string":"b"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"OK"}]}}
+{"type":"assistant","message":{"usage":{"input_tokens":1600,"output_tokens":60},"content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"cmake --build build"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":"[100%] Built target lusql_core"}]}}
+{"type":"assistant","message":{"usage":{"input_tokens":1800,"output_tokens":70},"content":[{"type":"tool_use","id":"t4","name":"Bash","input":{"command":"ctest --test-dir build --output-on-failure"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t4","content":"Test #205: golden .... Passed\n\n100% tests passed, 0 tests failed out of 205\n"}]}}
+{"type":"assistant","message":{"usage":{"input_tokens":2000,"output_tokens":50},"content":[{"type":"tool_use","id":"t5","name":"Bash","input":{"command":"rm -rf build"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t5","content":"The user doesn't want to proceed with this tool use."}]}}
+{"type":"assistant","message":{"usage":{"input_tokens":2100,"output_tokens":40},"content":[{"type":"text","text":"Provjera gotova, ali indeks nije sinkroniziran. NIJE OK"},{"type":"tool_use","id":"t6","name":"SubagentHandback","input":{}}]}}

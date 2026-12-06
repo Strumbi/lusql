@@ -646,3 +646,49 @@ Napomena: `CLAUDE.md` je uveden kroz PR #3 (grana `feature/initialise-claude`).
 - Faza 4 je ovim kompletna.
 
 ---
+
+## 2026-12-06 — Sloj zapisa eval petlje (izvan koraka plana)
+
+Prvi od šest koraka "eval petlje": cilj je da subagenti postanu samo-poboljšavajući (zapiši, ocijeni, destiliraj lekciju, ubaci je agentu u sljedeći zadatak). Do sada nitko nije bilježio koji je agent radio koji korak, koliko je krugova popravaka trebalo, je li izašao iz svog područja ni je li test stvarno pokrenut.
+
+**Što je napravljeno:**
+- Nova `.claude/hooks/_hooklib.py`: zajedničke funkcije hookova (`parse_plan`, `first_unchecked`, `current_branch`, `base_record`, `append_event`).
+- Nova `.claude/hooks/eval_capture.py`: hook na `SubagentStart`, `SubagentStop` i `PostToolUse` (`Agent|Task`). Dopisuje po jedan JSON redak u `.claude/state/evals/runs-YYYY-MM.jsonl`. Iz transkripta vadi alate, dirane datoteke, bash naredbe, je li test pokrenut, brojeve iz `ctest` izlaza, je li build prošao, broj odbijenih dozvola, zbroj tokena i sud OK/NIJE OK.
+- `.claude/hooks/plan_progress.py`: koristi `_hooklib` umjesto vlastitih kopija `parse_plan` i `current_branch`; dodatno dopisuje događaj `step_checked`.
+- `.claude/settings.json`: registrirani novi hookovi; postojeći hookovi i `permissions` nisu dirani.
+- `.claude/hooks/tests/`: 8 fixture datoteka i uzorak transkripta, uz `--selftest` način rada hooka.
+- `CLAUDE.md`: novi odjeljak „Eval petlja".
+
+**Ključne odluke i zašto:**
+- Sirovi zapisi idu u `.claude/state/evals/`, koji je već u `.gitignore`. `commit-agent` radi `git add .`, pa bi zapisi inače ulazili u svaki commit i stvarali merge konflikte na append-only datoteci. Lekcije (kasniji korak) idu u git, sirovi zapisi ne.
+- Sloj zapisa je nijem: nikad ne piše na stdout i nikad ne vraća `additionalContext`. Inače bi ocjenjivački agent okinuo isti hook i petlja bi bila beskonačna; ocjenjivanje zato pokreću skillovi, nikad hookovi. Hook uvijek izlazi s 0, jer izlaz 2 na `SubagentStop` blokira subagenta.
+- Hook je glup snimač: vadi činjenice, ali ne joina zapise, ne računa metrike i ne ocjenjuje. To radi offline analiza (npr. izlazak iz područja se ne računa u hooku).
+- Mjeri se transkript, ne izvještaj: `files_touched`, `tools` i bash naredbe vade se iz `tool_use` blokova, a ne iz onoga što agent tvrdi.
+- Meta-agenti (`eval-agent`, `learn-agent`) se ne mjere, inače bi se mjerilo mjerenje.
+- Jedna skripta s granjanjem po `hook_event_name`, a ne tri: događaji dijele shemu, zaključavanje i parsiranje `PLAN.md`.
+- Istodobni upisi zaključavaju se s `fcntl.flock`, jer `/test-orkestrator` pokreće dva subagenta u jednoj poruci.
+- Transkript se čita samo zadnjih 256 KB, uz toleranciju na odrezani prvi redak (transkripti su reda 150–190 KB i rastu).
+
+**Tri pretpostavke koje su stvarni podaci oborile:**
+Prva verzija pisana je prema dokumentaciji; vlastiti zapisi pokazali su tri krive pretpostavke.
+1. `SubagentStart` ne nosi prompt zadatka (`prompt_len` je bio 0). Prompt se hvata na `PostToolUse` (`tool_input.prompt`), koji je preimenovan u `agent_launch`; `agent_start` služi samo kao pouzdan `agent_type` i vrijeme početka.
+2. `PostToolUse` na alatu Agent okida se pri pokretanju subagenta, ne pri završetku (`agent_launch` i `agent_start` imaju isti timestamp), pa `tool_response` nema tokene. Tokeni se zbrajaju iz `usage` blokova transkripta na `SubagentStop`.
+3. Agent koji završi preko `SubagentHandback` ostavlja prazan `last_assistant_message`, pa je sud ispadao `null`. Kad je poruka prazna, sud se vadi iz završnog teksta u transkriptu; kad postoji, ona ima prednost.
+- Uz to se preskaču zapisi bez `agent_type` i bez transkripta (šum internih agenata).
+
+**Testovi:**
+- Nema C++ promjena, pa build i `ctest` nisu pokretani.
+- `python3 -m py_compile .claude/hooks/*.py` prolazi.
+- Samotest nad svih 8 fixtura: stdout je prazan i izlazni kod 0 za svaki, uključujući namjerno neispravan JSON.
+- Prednost izvora suda: fixture s popunjenom završnom porukom daje `OK`, a s praznom porukom i istim transkriptom `NIJE OK`.
+- Vađenje metrika: `tests_run`, `test_counts {passed:205, failed:0}`, `build_ok`, `permission_denied: 1`, `tokens_in/out`.
+- Regresija: `plan_progress.py` nakon refaktora ostavlja `.claude/state/plan-progress.json` bajt-identičnim i tiho izlazi na datoteci koja nije `PLAN.md`.
+- `.claude/agents/` i `.claude/skills/` nisu dirani.
+
+**Otvoreno:**
+- Preostaje pet koraka: deterministički izvještaj i skill `/eval`, kanal za lekcije (`memory: project`), `eval-agent` kao LLM sudac, `learn-agent` sa skillom `/uci`, te `docs/AGENTI.md`.
+- Nije potvrđeno je li alat za pokretanje subagenta `Agent` ili `Task`; matcher `Agent|Task` pokriva oba, a prvi stvarni zapisi potvrđuju da hvatanje radi.
+- Izlazak iz područja (`out_of_scope`) računat će se u sljedećem koraku, kad se definiraju područja po agentu.
+- Build i test naredbe nisu na `allow` listi, pa odbijena dozvola u zapisu izgleda kao agentov neuspjeh; metrike trajanja moraju izbaciti runove s `permission_denied > 0`.
+
+---

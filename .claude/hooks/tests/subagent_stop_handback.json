@@ -1,0 +1,1 @@
+{"hook_event_name":"SubagentStop","session_id":"s-abc","agent_id":"ag-002","agent_type":"test-agent","cwd":".","agent_transcript_path":".claude/hooks/tests/transcript-sample.jsonl","last_assistant_message":""}

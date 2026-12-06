@@ -6,56 +6,15 @@
   pa PR preko commit-agenta.
 
 Stanje prethodno označenih koraka čuva se u .claude/state/plan-progress.json.
+Uz to se u eval zapise dopisuje događaj "step_checked" — granice koraka u vremenskoj crti,
+po kojima eval_report.py računa koliko je krugova po koraku trebalo.
 """
 import json
 import os
-import re
-import subprocess
 import sys
 
-PHASE_RE = re.compile(r"^## Faza (\d+)\s*[—-]\s*(.*)$")
-SUB_RE = re.compile(r"^### (\d+[a-z])\.")
-BOX_RE = re.compile(r"^- \[([ xX])\] (\d+)\.\s*(.*)$")
-
-
-def parse_plan(path):
-    phases = {}  # phase -> {"title": str, "steps": {step_id: (checked, text)}}
-    phase = sub = None
-    in_code = False
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if line.lstrip().startswith("```"):
-                in_code = not in_code
-                continue
-            if in_code:
-                continue
-            if line.startswith("## "):
-                m = PHASE_RE.match(line)
-                phase, sub = (m.group(1), None) if m else (None, None)
-                if m:
-                    phases[phase] = {"title": m.group(2).strip(), "steps": {}}
-                continue
-            if phase is None:
-                continue
-            m = SUB_RE.match(line)
-            if m:
-                sub = m.group(1)
-                continue
-            m = BOX_RE.match(line)
-            if m:
-                prefix = sub if sub else phase
-                step_id = f"{prefix}.{m.group(2)}"
-                phases[phase]["steps"][step_id] = (m.group(1).lower() == "x", m.group(3)[:120])
-    return phases
-
-
-def current_branch(cwd):
-    try:
-        return subprocess.run(["git", "branch", "--show-current"], cwd=cwd, capture_output=True,
-                              text=True, timeout=5).stdout.strip() or "<grana>"
-    except Exception:
-        return "<grana>"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _hooklib import append_event, base_record, current_branch, parse_plan  # noqa: E402
 
 
 def main():
@@ -94,6 +53,14 @@ def main():
     if not new_steps and not new_phases:
         return 0
 
+    if new_steps:
+        try:
+            rec = base_record(data, "step_checked", project)
+            rec.update({"steps": new_steps, "phases_completed": new_phases})
+            append_event(project, rec)
+        except Exception:
+            pass
+
     msgs = []
     if new_steps:
         lines = []
@@ -104,7 +71,7 @@ def main():
             "HOOK [korak gotov]: u PLAN.md su označeni kao gotovi:\n" + "\n".join(lines) +
             "\nOdmah delegiraj commit-agentu staging (`git add .`) i commit za ove korake "
             "(proslijedi fazu, korak, naslov i sažetak promjena). Korisnik odobrava commit poruku.")
-    branch = current_branch(project)
+    branch = current_branch(project) or "<grana>"
     for n in new_phases:
         msgs.append(
             f"HOOK [faza gotova]: Faza {n} ({phases[n]['title']}) je kompletna. Nakon commita: "

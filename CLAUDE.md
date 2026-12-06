@@ -69,3 +69,24 @@ Invarijante koje se lako prekrše:
 - Hookovi: nakon Edit/Write `.cpp` ili `.h` datoteke automatski se pokreće `clang-format -i` (stil je u `.clang-format`).
   Testne naredbe (`ctest`, `lusql_tests`, golden) automatski se prosljeđuju kroz `| tail -n 100`. Za više detalja suzi test s `-R` ili `--gtest_filter`.
 - Nove odluke upisuju se u `LOG.md` (docs-agent). U dokumentaciju ne upisuj ništa što nije provjerljivo u kodu ili u PLAN.md.
+
+## Eval petlja
+
+Rad subagenata se mjeri. `.claude/hooks/eval_capture.py` je na `SubagentStart`, `SubagentStop` i
+`PostToolUse (Agent|Task)` i dopisuje po jedan JSON redak u `.claude/state/evals/runs-YYYY-MM.jsonl`
+(gitignorirano — eval zapisi nikad ne ulaze u commit). Bilježi što je agent *stvarno* radio
+(alati, dirane datoteke, je li test pokrenut, brojevi iz `ctest`), a ne što tvrdi u izvještaju.
+
+Pravila koja se ne krše:
+- Sloj zapisa je nijem: nikad ne piše na stdout i nikad ne vraća `additionalContext`. Time je petlja
+  hook → agent → hook nemoguća. **Ocjenjivanje pokreću skillovi, nikad hookovi.**
+- Hook uvijek izlazi s 0. Izlaz 2 na `SubagentStop` blokirao bi subagenta.
+- Meta-agenti (`eval-agent`, `learn-agent`) se ne mjere.
+- Hook je glup snimač: vadi činjenice, ne računa metrike i ne ocjenjuje.
+- Zajedničke funkcije hookova su u `.claude/hooks/_hooklib.py`.
+
+Samotest (ispisuje izračunati zapis na stderr, ne upisuje ništa; pokreće se iz korijena repoa):
+
+```bash
+python3 .claude/hooks/eval_capture.py --selftest < .claude/hooks/tests/subagent_stop.json
+```
