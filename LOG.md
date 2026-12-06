@@ -799,3 +799,50 @@ Koraci 3–5 eval petlje; prethodni unosi su „Sloj zapisa eval petlje" i „De
 - Alat `Agent` namjerno nije u matcheru: ranije je izmjereno da hook koji dira ulaz lomi auto-mode provjeru poziva subagenta. „Allow" ne dira ulaz, ali to nije provjereno.
 
 ---
+
+## 2026-12-06 — Faza 5, koraci 1–5: sučelje Index, HashIndex, BTreeIndex, duplikati, NULL
+
+**Što je napravljeno:**
+- Novi modul `src/index/`, list nad `common/` i `lusql/` (ne uključuje `catalog/` ni `storage/`).
+- `value_key.h/.cpp`: `isIndexable`, `keyEquals`, `keyLess`, `keyHash`, funktori `KeyHash`/`KeyEq`/`KeyLess`, `checkKeyType` te inline `insertRid`/`eraseRid`/`containsRid` (binarna pretraga nad sortiranom listom).
+- `index.h` (5.1): apstraktno sučelje `Index` s `keyType()`, `insert`, `remove`, `lookup`, `range(optional lo, optional hi, loIncl, hiIncl)`, `supportsRange()`, `entryCount()`, `keyCount()`.
+- `hash_index.h/.cpp` (5.2): `HashIndex` nad `std::unordered_map<Value, std::vector<RID>, KeyHash, KeyEq>`.
+- `btree_index.h/.cpp` (5.3): `BTreeIndex` nad `std::map<Value, std::vector<RID>, KeyLess>`.
+- Tri nova `.cpp` dodana su eksplicitno u popis izvora `lusql_core` u root `CMakeLists.txt`, iza `src/storage/in_memory_storage.cpp` (bez globa).
+- Testovi: `tests/unit/{value_key_test,hash_index_test,btree_index_test}.cpp` i novi ctest `index_deps` u `tests/CMakeLists.txt`.
+- Koraci 5.6 i 5.7 (integracija u storage) **nisu** napravljeni; faza 5 nije gotova.
+
+**Ključne odluke i zašto:**
+- NULL i NaN ne ulaze u indeks. NULL je odluka iz faze 0. NaN je dodan jer `compare()` za NaN nikad ne vraća TRUE za `= < <= > >=`, pa ga ni puni scan ne vraća; uz to bi NaN u `std::map` prekršio strict weak ordering (UB). Posljedica: `lookup`/`range` daju isto što i filtrirani scan, a `IS NULL` ide preko `SeqScan + Filter`.
+- Jednakost ključeva je stroga: prvo `variant::index()` (tip), pa `compare(a, Eq, b) == Tri::True`. Nova logika usporedbe se ne piše, sve ide kroz jedinu funkciju `compare()`. Time se izbjegava zamka da `compare()` za NULL vraća Unknown pa bi NULL u kontejneru pokvario ekvivalenciju.
+- Hash za `Value` ide preko `std::visit`, uz normalizaciju `-0.0` u `0.0` (`compare()` ih smatra jednakima) i miješanje s indeksom alternative, da `1` (INTEGER), `TRUE` i `1.0` ne dijele bucket. Invarijanta: `keyEquals(a,b)` povlači `keyHash(a)==keyHash(b)`.
+- Strogi poredak `keyLess`: različit tip po `variant::index()`; isti tip po `compare(a, Lt, b) == Tri::True`. Nema konverzije string ↔ broj (§2).
+- Indeks ima jedan tip ključa, zadan u konstruktoru. Ključ drugog tipa baca `internal("index: key type mismatch: expected T, got U")`. Grananje po tipu u `keyLess` ostaje samo kao obrana.
+- Redoslijed rezultata: `lookup` vraća RID-ove uzlazno (liste se drže sortiranima), a `range` globalno sortira po RID-u. Tako IndexScan daje retke istim redoslijedom kao SeqScan, pa „identični retci" iz §8 vrijede doslovno i golden testovi ne ovise o izabranom planu.
+- Granice `range` su `std::optional<Value>`; `nullopt` znači bez granice i ignorira pripadni `incl` flag. Granica NULL ili NaN daje praznu listu, kao i `lo > hi` te `lo == hi` uz bar jednu isključivu stranu. Ti se uvjeti provjeravaju prije iteriranja po mapi, jer bi inače iteratori `first`/`last` mogli biti u krivom poretku (UB).
+- `HashIndex::supportsRange()` je false, a `range()` baca `internal("index: hash index does not support range")`. Planer (faza 9) mora provjeriti `supportsRange()` prije poziva.
+- Duplikati (5.4): ključ → lista RID-ova; `remove` miče samo taj RID, a ključ se briše tek kad lista ostane prazna. `insert` radi `find` i provjeru duplikata prije izmjene mape, pa prazan ključ ne ostaje iza bačene greške (jaka garancija). Greške: `index: duplicate entry for rid (p,s)` i `index: no entry for rid (p,s)`.
+- Metoda se zove `remove`, a ne `delete` (§8 koristi naziv `delete`), jer je `delete` ključna riječ u C++u.
+- Modul je list: indeks ne zna svoje ime ni stupac, to drži storage. Prijevod `IndexKind` u klasu radit će storage u koraku 5.6. Ctest `index_deps` provodi ovisnosti (dopušteni prefiksi `index/|common/|lusql/`).
+- Funkcije su u imenskom prostoru `lusql` (bez podprostora `index`), jer bi `lusql::index` došao u sukob s POSIX funkcijom `index()` iz `<strings.h>` (komentar u `value_key.h`).
+
+**Testovi:**
+- 64 nova testa (`ValueKey`, `HashIndex`, `BTreeIndex`, `BTreeRange`, `IndexCommon/0` i `/1` za HashIndex i BTreeIndex) plus ctest `index_deps`; ukupno `ctest` 270/270 prolazi.
+- Build je čist uz `-Wall -Wextra -Wpedantic -Werror`, Debug s ASan/UBSan.
+- Pokriveno: duplikati i sortiranost, brisanje jednog od više RID-ova, NULL i NaN se ne upisuju, točne poruke grešaka uz nepromijenjeno stanje, `-0.0`/`0.0` isti ključ i isti hash, 127 < 1000 numerički (§13), sve varijante BTree raspona s RID-ovima obrnutima od ključeva (dokazuje sortiranje po RID-u).
+
+**Otvoreno:**
+- Koraci 5.6 i 5.7 (`createIndex`/`dropIndex`/`index` na `StorageEngine`, održavanje indeksa u `insert/update/remove`, gradnja skeniranjem, `dropTable` briše indekse) tek slijede.
+- Rollback pri `bad_alloc` tijekom održavanja indeksa bit će best-effort (odluka za korak 5.6).
+- `Catalog` nema `dropIndex(name)`, samo `dropIndexesOf`. Za kompenzaciju u `Engine`-u pri neuspjelom `CREATE INDEX` (faza 10) vjerojatno će trebati; namjerno nije dodano sada.
+- Kad `compare()` dobije INTEGER↔DOUBLE usporedbu (opcionalno u fazi 2), `keyLess`/`keyHash` moraju se uskladiti. Tip ključa je fiksan po stupcu, pa se problem javlja samo kod granica `lookup`/`range` drugog numeričkog tipa, koje sada bacaju grešku.
+- Sitno: `src/index/value_key.cpp` uključuje `<cstdint>` koji se ne koristi; ne blokira build, čišćenje uz sljedeći dodir datoteke.
+
+**Nalaz o eval petlji (prvo pokretanje nad stvarnom fazom):**
+- Pala su tri gatea, od kojih su dva lažno pozitivna.
+- Gate „područje": `.claude/hooks/eval_capture.py` u `files_touched` upisuje i datoteke otvorene alatom `Read`, pa je storage-agent prijavljen da piše u `src/common/compare.h`, `src/common/rid.h`, `include/lusql/error.h` i `include/lusql/value.h`. `git diff -- src include` je prazan, a `areas.json` izričito kaže da čitanje nije ograničeno.
+- Gate „testovi pokrenuti": zapis test-agenta ima `transcript_truncated: true` pri `transcript_bytes: 345422`, pa su `tests_run=false` i `build_ok=null` iako su build i `ctest` stvarno pokrenuti; dogodili su se na kraju transkripta, u odrezanom dijelu.
+- Treći pali gate je točan, ali krivo primijenjen: test-agent poslan da provjeri ime grane stvarno nije pokrenuo testove. Gate ne razlikuje zadatak provjere od zadatka testiranja.
+- Odluka korisnika: faza 5 staje dok se eval petlja ne popravi; popravak ide kao zasebna promjena izvan koraka plana.
+
+---
