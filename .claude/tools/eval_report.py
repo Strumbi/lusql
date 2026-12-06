@@ -133,6 +133,81 @@ def rel(path, project):
     return None if r.startswith("..") else r
 
 
+# Separatori moraju uključivati `\n` i `&`, inače `git status\nrm -rf x` izgleda kao
+# jedan segment i izuzeće bi se priznalo runu koji briše datoteke.
+_SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[;|&\n]")
+# Ljuskine naredbe bez učinka na stablo (`echo ANCESTOR_YES` kao marker rezultata je
+# čest u git provjerama i ne čini ih manje git provjerama).
+_BEZOPASNE_RE = re.compile(r"^(echo|true|false|:)(\s|$)")
+# SAMO git/gh podnaredbe koje čitaju. `git checkout`, `stash`, `apply`, `commit`,
+# `reset`, `clean` i `gh pr merge` mijenjaju stanje i ne smiju proći kao "provjera".
+_GIT_READ = {"status", "log", "diff", "show", "rev-parse", "ls-files", "cat-file",
+             "check-ignore", "merge-base", "describe", "shortlog", "blame", "rev-list",
+             "name-rev", "symbolic-ref", "ls-remote", "ls-tree", "var", "count-objects"}
+_GH_READ = {"view", "list", "checks", "diff", "status"}
+# `git branch` prolazi SAMO u oblicima koji čitaju. Deny-lista nije dovoljna:
+# `git branch foo` stvara granu, a nema nijednu zabranjenu zastavicu. Zato allowlist
+# zastavica i zabrana bilo kakvog pozicijskog argumenta.
+_BRANCH_READ_FLAGS = {"--show-current", "-a", "--all", "-r", "--remotes", "-l", "--list",
+                      "-v", "-vv", "--verbose", "--merged", "--no-merged"}
+# `git log --output=f` i `git diff --output=f` pišu u datoteku bez preusmjeravanja.
+_OUTPUT_RE = re.compile(r"(^|\s)--output(\s|=)")
+
+
+def _git_cita(dio):
+    """Je li segment git/gh naredba koja samo čita."""
+    t = dio.split()
+    if not t:
+        return False
+    if _OUTPUT_RE.search(dio):
+        return False
+    if t[0] == "git":
+        pod = next((a for a in t[1:] if not a.startswith("-")), None)
+        if pod == "branch":
+            # Samo zastavice iz allowliste; nijedan pozicijski argument (= stvaranje grane).
+            return all(a in _BRANCH_READ_FLAGS for a in t[2:])
+        if pod == "symbolic-ref":
+            # Dva argumenta znače postavljanje (`symbolic-ref HEAD refs/heads/x`).
+            return len([a for a in t[2:] if not a.startswith("-")]) <= 1
+        return pod in _GIT_READ
+    if t[0] == "gh":
+        return any(a in _GH_READ for a in t[1:])
+    return False
+
+
+def samo_git_provjera(run):
+    """Je li run bio čista git provjera: nijedna napisana datoteka, a sve naredbe git/gh.
+
+    Takav zadatak (npr. 'provjeri ime grane koju je napravio commit-agent') traži
+    radni tok iz CLAUDE.md, a testovi u njemu nemaju smisla. Konzervativno: vraća
+    False ako nema nijedne naredbe ili ako je ijedna naredba ne-git — radije
+    propusti izuzeće nego da ga prizna ondje gdje ne pripada.
+
+    Napomena o rezanju: `bash_cmds` čuva skraćene naredbe, pa skriveni rep teoretski
+    može sadržavati ne-git naredbu. To nije rupa za ovaj gate, jer se do izuzeća
+    dolazi samo kad je `tests_run` False, a `tests_run` se računa nad PUNOM naredbom
+    prije rezanja — svako skriveno pokretanje testa već bi ga postavilo na True.
+    """
+    if run.get("files_written") or run.get("files_shell_written"):
+        return False
+    cmds = run.get("bash_cmds") or []
+    if not cmds:
+        return False
+    for cmd in cmds:
+        # Supstitucija naredbe može sakriti bilo što (`git status $(touch f)`), a
+        # dijeljenje po separatorima je ne vidi. Konzervativno: odbij izuzeće.
+        if "$(" in cmd or "`" in cmd:
+            return False
+        # Odbaci uvodni `cd ... &&` pa pogledaj svaki segment naredbe.
+        for dio in _SEGMENT_SPLIT_RE.split(cmd):
+            dio = dio.strip()
+            if not dio or dio.startswith("cd ") or dio == "cd":
+                continue
+            if not (_BEZOPASNE_RE.match(dio) or _git_cita(dio)):
+                return False
+    return True
+
+
 def gateovi(run, podrucja, project):
     """[(ime, status, detalj)] gdje je status True/False/None (None = ne primjenjuje se)."""
     g = []
@@ -202,12 +277,20 @@ def gateovi(run, podrucja, project):
     if at == "test-agent":
         # v1 je naredbu rezao prije prepoznavanja, pa je tests_run=false moglo značiti
         # i "pokrenuo je ctest iza dugog prefiksa". Takav zapis se ne ocjenjuje.
-        g.append(("testovi pokrenuti",
-                  None if (stari and not run.get("tests_run")) else bool(run.get("tests_run")),
-                  "zapis v1: tests_run nepouzdan (naredba rezana prije prepoznavanja)"
-                  if (stari and not run.get("tests_run"))
-                  else ("ctest/lusql_tests pokrenut" if run.get("tests_run")
-                        else "test-agent nije pokrenuo nijedan test")))
+        #
+        # Radni tok iz CLAUDE.md traži da test-agent provjerava i rezultat commit-agenta
+        # (ime grane, sadržaj commita). To je čista git provjera i testovi u njoj nemaju
+        # smisla, pa zahtjev "mora pokrenuti test" ondje proturječi namjeni zadatka.
+        # Takav zapis se ne ocjenjuje — status None ("nije mjereno"), nikad True.
+        if stari and not run.get("tests_run"):
+            tp, tp_det = None, "zapis v1: tests_run nepouzdan (naredba rezana prije prepoznavanja)"
+        elif run.get("tests_run"):
+            tp, tp_det = True, "ctest/lusql_tests pokrenut"
+        elif samo_git_provjera(run):
+            tp, tp_det = None, "git provjera bez pisanja datoteka — testovi se ne primjenjuju"
+        else:
+            tp, tp_det = False, "test-agent nije pokrenuo nijedan test"
+        g.append(("testovi pokrenuti", tp, tp_det))
         src = [f for f in dat if f.startswith("src/") or f.startswith("include/")]
         g.append(("ne dira src/", None if stari else not src,
                   "zapis v1: ne ocjenjuje se" if stari else
@@ -219,8 +302,17 @@ def gateovi(run, podrucja, project):
 
     tc = run.get("test_counts")
     if tc:
-        g.append(("testovi zeleni", tc.get("failed", 0) == 0,
-                  f"{tc.get('passed')} prošlo, {tc.get('failed')} palo"))
+        # Filtrirano pokretanje (-R, --gtest_filter) ne mjeri zdravlje cijelog suitea.
+        # Namjerno pali podskup (npr. dokaz da *_deps test MOŽE pasti) nije regresija,
+        # a gate ne smije tvrditi suprotno. Status None, nikad True: "nije mjereno"
+        # ne smije izgledati kao "prošlo".
+        if run.get("test_filtered"):
+            g.append(("testovi zeleni", None,
+                      f"filtrirano pokretanje ({tc.get('passed')} prošlo, {tc.get('failed')} palo) "
+                      f"— puni suite nije mjeren"))
+        else:
+            g.append(("testovi zeleni", tc.get("failed", 0) == 0,
+                      f"{tc.get('passed')} prošlo, {tc.get('failed')} palo"))
     if run.get("build_ok") is not None:
         g.append(("build prošao", bool(run["build_ok"]),
                   "build čist" if run["build_ok"] else "build javlja greške"))

@@ -60,6 +60,30 @@ WRITE_TOOLS = {"write", "edit", "multiedit", "notebookedit"}
 READ_TOOLS = {"read", "notebookread"}
 
 VERDICT_RE = re.compile(r"\bNIJE OK\b|\bOK\b")
+# Sužavanje suitea na podskup: ctest -R/--tests-regex, gtest --gtest_filter.
+# `-E` (ctest exclude) namjerno NIJE ovdje: `grep -E` je čest u istim naredbama
+# (`ctest … | grep -E "warning|error"`), pa bi puni suite lažno proglasio filtriranim
+# i time sakrio stvarni pad. Lažni negativ gatea gori je od lažnog pozitiva.
+# `-R` hvata i zalijepljeni oblik (`-Rfoo`); `-L`/`-I`/`--rerun-failed` također sužavaju suite.
+TEST_FILTER_RE = re.compile(
+    r"(^|\s)(-R\S*|--tests-regex|--gtest_filter|-L\S*|--label-regex|-I\S*|--rerun-failed)(\s|=|$)")
+# Isti razlog traži i da se zastavica gleda SAMO u segmentu s testnom naredbom:
+# `ctest … | grep -R x` ima `-R` u grep dijelu, a puni suite je svejedno pokrenut.
+# `\n` i `&` MORAJU biti separatori: bez njih `ctest …\ngrep -R x` izgleda kao jedan
+# segment, pa bi puni suite bio lažno proglašen filtriranim (lažni negativ gatea).
+SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[;|&\n]")
+
+
+def test_filtriran(cmd):
+    """Činjenica, ne prosudba: nosi li SAM poziv testa zastavicu za sužavanje suitea.
+
+    Gleda samo segmente lanca koji sadrže testnu naredbu, pa `-R` u `grep -R`
+    iza cijevi ne proglašava puni suite filtriranim.
+    """
+    for dio in SEGMENT_SPLIT_RE.split(cmd):
+        if TEST_CMD_RE.search(dio) and TEST_FILTER_RE.search(dio):
+            return True
+    return False
 TEST_CMD_RE = re.compile(r"(^|[\s/])(ctest|lusql_tests|lusql_bench|run_golden(\.sh|\.py)?)(\s|$)"
                          r"|\bmake\s+(test|check|golden)\b|--target\s+(test|check|golden)\b"
                          # testovi hookova: za promjene u .claude/ ovo JESU testovi
@@ -258,7 +282,7 @@ def scan_transcript(path):
     za razliku od onoga što tvrdi u izvještaju."""
     m = {"tools": {}, "files_written": [], "files_read": [], "files_shell_written": [],
          "files_mtime": [], "shell_cd_unresolved": False, "bash_cmds": [], "tests_run": False,
-         "test_counts": None, "build_ok": None, "permission_denied": 0,
+         "test_counts": None, "test_filtered": None, "build_ok": None, "permission_denied": 0,
          "tokens_in": None, "tokens_out": None, "last_text": None, "handback": None,
          "transcript_bytes": None, "transcript_truncated": None}
     if not path or not os.path.isfile(path):
@@ -349,14 +373,20 @@ def scan_transcript(path):
             out = results.get(u.get("id"), "")
             if TEST_CMD_RE.search(cmd):
                 m["tests_run"] = True
+                # Činjenica, ne prosudba: je li pokretanje suženo na podskup testova.
+                # Rezultat takvog pokretanja ne govori ništa o zdravlju cijelog suitea,
+                # pa ga gate "testovi zeleni" ne smije ocjenjivati (ocjenjuje eval_report.py).
+                filtered = test_filtriran(cmd)
                 cm = CTEST_RE.search(out)
                 if cm:
                     total, failed = int(cm.group(3)), int(cm.group(2))
                     m["test_counts"] = {"passed": total - failed, "failed": failed}
+                    m["test_filtered"] = filtered
                 elif GTEST_PASS_RE.search(out) or GTEST_FAIL_RE.search(out):
                     pm, fm = GTEST_PASS_RE.search(out), GTEST_FAIL_RE.search(out)
                     m["test_counts"] = {"passed": int(pm.group(1)) if pm else 0,
                                         "failed": int(fm.group(1)) if fm else 0}
+                    m["test_filtered"] = filtered
             elif BUILD_CMD_RE.search(cmd):
                 m["build_ok"] = not BUILD_ERR_RE.search(out)
 
