@@ -10,7 +10,12 @@
 //   svaku novu vrstu koja nije pokrivena.
 // - AST ne zna za catalog: imena su stringovi kako su napisani, tip stupca također.
 // - `pos()` je pozicija prvog tokena izraza ili naredbe.
+// - `Expr::height()` je visina podstabla (list = 1, inače 1 + najveća visina djeteta).
+//   Računa se u konstruktoru iz već izgrađene djece, dakle inkrementalno i bez obilaska.
+//   Parser odbija izraz s visinom većom od kMaxExprDepth (sql/parser.h), pa svaki
+//   rekurzivni obilazak izraza (printer, analyzer, executor, destruktor) ima ograničenu dubinu.
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <memory>
@@ -39,6 +44,8 @@ class Expr {
 
     ExprKind kind() const noexcept { return kind_; }
     SourcePos pos() const noexcept { return pos_; }
+    // Visina podstabla: Literal i ColumnRef su 1, ostali 1 + najveća visina djeteta.
+    std::uint32_t height() const noexcept { return height_; }
 
     template <class T> const T& as() const noexcept {
         assert(kind_ == T::kKind);
@@ -46,15 +53,23 @@ class Expr {
     }
 
   protected:
-    Expr(ExprKind k, SourcePos p) noexcept : kind_(k), pos_(p) {}
+    Expr(ExprKind k, SourcePos p, std::uint32_t h) noexcept : kind_(k), pos_(p), height_(h) {}
 
   private:
     const ExprKind kind_;
     const SourcePos pos_;
+    const std::uint32_t height_;
 };
 
 // nullptr znači "nema" (npr. naredba bez WHERE).
 using ExprPtr = std::unique_ptr<const Expr>;
+
+namespace detail {
+// Visina djeteta; nullptr (kršenje invarijante, hvata ga assert u konstruktoru) vrijedi 0.
+inline std::uint32_t heightOf(const ExprPtr& e) noexcept {
+    return e ? e->height() : 0;
+}
+} // namespace detail
 
 enum class CompareOp : std::uint8_t { Eq, NotEq, Lt, LtEq, Gt, GtEq };
 
@@ -80,7 +95,7 @@ inline std::string_view compareOpSymbol(CompareOp op) noexcept {
 // INTEGER, TEXT, BOOLEAN ili NULL; unarni predznak je već primijenjen (-5 je Literal -5).
 struct Literal final : Expr {
     static constexpr auto kKind = ExprKind::Literal;
-    Literal(Value v, SourcePos p) : Expr(kKind, p), value(std::move(v)) {}
+    Literal(Value v, SourcePos p) : Expr(kKind, p, 1), value(std::move(v)) {}
 
     const Value value;
 };
@@ -89,7 +104,7 @@ struct Literal final : Expr {
 struct ColumnRef final : Expr {
     static constexpr auto kKind = ExprKind::ColumnRef;
     ColumnRef(std::optional<std::string> q, std::string n, SourcePos p)
-        : Expr(kKind, p), qualifier(std::move(q)), name(std::move(n)) {}
+        : Expr(kKind, p, 1), qualifier(std::move(q)), name(std::move(n)) {}
 
     const std::optional<std::string> qualifier;
     const std::string name;
@@ -98,7 +113,8 @@ struct ColumnRef final : Expr {
 struct Compare final : Expr {
     static constexpr auto kKind = ExprKind::Compare;
     Compare(CompareOp o, ExprPtr l, ExprPtr r, SourcePos p)
-        : Expr(kKind, p), op(o), left(std::move(l)), right(std::move(r)) {
+        : Expr(kKind, p, 1 + std::max(detail::heightOf(l), detail::heightOf(r))), op(o),
+          left(std::move(l)), right(std::move(r)) {
         assert(left && right);
     }
 
@@ -111,7 +127,8 @@ struct Compare final : Expr {
 struct And final : Expr {
     static constexpr auto kKind = ExprKind::And;
     And(ExprPtr l, ExprPtr r, SourcePos p)
-        : Expr(kKind, p), left(std::move(l)), right(std::move(r)) {
+        : Expr(kKind, p, 1 + std::max(detail::heightOf(l), detail::heightOf(r))),
+          left(std::move(l)), right(std::move(r)) {
         assert(left && right);
     }
 
@@ -122,7 +139,8 @@ struct And final : Expr {
 struct Or final : Expr {
     static constexpr auto kKind = ExprKind::Or;
     Or(ExprPtr l, ExprPtr r, SourcePos p)
-        : Expr(kKind, p), left(std::move(l)), right(std::move(r)) {
+        : Expr(kKind, p, 1 + std::max(detail::heightOf(l), detail::heightOf(r))),
+          left(std::move(l)), right(std::move(r)) {
         assert(left && right);
     }
 
@@ -133,7 +151,9 @@ struct Or final : Expr {
 // Prefiks `NOT x`. `x NOT BETWEEN ...` nije Not, nego Between{negated = true}.
 struct Not final : Expr {
     static constexpr auto kKind = ExprKind::Not;
-    Not(ExprPtr o, SourcePos p) : Expr(kKind, p), operand(std::move(o)) { assert(operand); }
+    Not(ExprPtr o, SourcePos p) : Expr(kKind, p, 1 + detail::heightOf(o)), operand(std::move(o)) {
+        assert(operand);
+    }
 
     const ExprPtr operand;
 };
@@ -141,7 +161,8 @@ struct Not final : Expr {
 // `x IS NULL` (negated = false) ili `x IS NOT NULL` (negated = true).
 struct IsNull final : Expr {
     static constexpr auto kKind = ExprKind::IsNull;
-    IsNull(ExprPtr o, bool neg, SourcePos p) : Expr(kKind, p), operand(std::move(o)), negated(neg) {
+    IsNull(ExprPtr o, bool neg, SourcePos p)
+        : Expr(kKind, p, 1 + detail::heightOf(o)), operand(std::move(o)), negated(neg) {
         assert(operand);
     }
 
@@ -153,8 +174,9 @@ struct IsNull final : Expr {
 struct Between final : Expr {
     static constexpr auto kKind = ExprKind::Between;
     Between(ExprPtr o, ExprPtr lo, ExprPtr hi, bool neg, SourcePos p)
-        : Expr(kKind, p), operand(std::move(o)), low(std::move(lo)), high(std::move(hi)),
-          negated(neg) {
+        : Expr(kKind, p,
+               1 + std::max({detail::heightOf(o), detail::heightOf(lo), detail::heightOf(hi)})),
+          operand(std::move(o)), low(std::move(lo)), high(std::move(hi)), negated(neg) {
         assert(operand && low && high);
     }
 

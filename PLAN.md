@@ -162,11 +162,11 @@ lusql/
 - [x] 1. Nepromjenjivi AST čvorovi (`const` članovi, `std::unique_ptr<const Expr>` / `shared_ptr<const>`):
    - Izrazi: `Literal`, `ColumnRef{qualifier?, name}`, `Compare`, `And`, `Or`, `Not`(opcionalno), `IsNull{negated}`, `Between`.
    - Naredbe: `CreateTable`, `DropTable{ifExists}`, `AlterAddColumn`, `CreateIndex{using}`, `Insert{columns?, rows}`, `Update{assignments, where?}`, `Delete{where?}`, `Select{projections|*, from, joins[], where?}`.
-- [ ] 2. Recursive-descent parser za naredbe; **precedence climbing** za izraze: `OR` < `AND` < (usporedbe, `IS [NOT] NULL`, `BETWEEN`) < primarni (literal, stupac, zagrade).
-- [ ] 3. `BETWEEN a AND b` — pažljivo razdvojiti `AND` iz `BETWEEN` od logičkog `AND`.
-- [ ] 4. `JOIN` == `INNER JOIN`; alias s ili bez `AS`.
-- [ ] 5. Prepoznavanje konstrukcija izvan opsega (§4) i bacanje `unsupported: GROUP BY` itd. (`LEFT JOIN`, `ORDER BY`, subquery `(SELECT`, `COUNT(`, aritmetika `+ - * /`, `PRIMARY KEY`…).
-- [ ] 6. Parser provjerava **samo sintaksu** (ne zna za catalog).
+- [x] 2. Recursive-descent parser za naredbe; **precedence climbing** za izraze: `OR` < `AND` < (usporedbe, `IS [NOT] NULL`, `BETWEEN`) < primarni (literal, stupac, zagrade).
+- [x] 3. `BETWEEN a AND b` — pažljivo razdvojiti `AND` iz `BETWEEN` od logičkog `AND`.
+- [x] 4. `JOIN` == `INNER JOIN`; alias s ili bez `AS`.
+- [x] 5. Prepoznavanje konstrukcija izvan opsega (§4) i bacanje `unsupported: GROUP BY` itd. (`LEFT JOIN`, `ORDER BY`, subquery `(SELECT`, `COUNT(`, aritmetika `+ - * /`, `PRIMARY KEY`…).
+- [x] 6. Parser provjerava **samo sintaksu** (ne zna za catalog).
 - [ ] 7. `parseScript()` — dijeli ulaz na više naredbi po `;` (s ispravnim tretiranjem `;` unutar stringova).
 - [ ] 8. Napisati EBNF u `docs/GRAMATIKA.md`.
 

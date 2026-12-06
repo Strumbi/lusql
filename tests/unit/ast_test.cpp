@@ -509,5 +509,46 @@ TEST(AstPrinterStmt, SpacingNeverInsideParens) {
     EXPECT_EQ(s.find("  "), std::string::npos) << s;
 }
 
+// ---- Expr::height() ----
+
+TEST(AstHeight, LeavesAreOne) {
+    EXPECT_EQ(num(1)->height(), 1u);
+    EXPECT_EQ(nul()->height(), 1u);
+    EXPECT_EQ(col("a")->height(), 1u);
+    EXPECT_EQ(col("t", "a")->height(), 1u);
+}
+
+TEST(AstHeight, CompareIsTwo) {
+    EXPECT_EQ(eq(col("a"), num(1))->height(), 2u);
+}
+
+TEST(AstHeight, BinaryTakesMaximumOfChildren) {
+    // lijevo dijete visine 2, desno 1
+    EXPECT_EQ(land(eq(col("a"), num(1)), col("b"))->height(), 3u);
+    // lijevo dijete visine 1, desno 2
+    EXPECT_EQ(land(col("b"), eq(col("a"), num(1)))->height(), 3u);
+    // lijevo 2, desno 3
+    EXPECT_EQ(lor(eq(col("a"), num(1)), land(col("b"), eq(col("c"), num(2))))->height(), 4u);
+    EXPECT_EQ(lor(land(col("b"), eq(col("c"), num(2))), eq(col("a"), num(1)))->height(), 4u);
+}
+
+TEST(AstHeight, NotAndIsNullAddOne) {
+    EXPECT_EQ(lnot(col("x"))->height(), 2u);
+    EXPECT_EQ(isNull(col("x"))->height(), 2u);
+    EXPECT_EQ(isNull(col("x"), true)->height(), 2u);
+    EXPECT_EQ(lnot(eq(col("a"), num(1)))->height(), 3u);
+    EXPECT_EQ(isNull(lnot(eq(col("a"), num(1))))->height(), 4u);
+}
+
+TEST(AstHeight, BetweenTakesMaximumOfThreeChildren) {
+    EXPECT_EQ(between(col("a"), num(1), num(2))->height(), 2u);
+    // najviše dijete je operand
+    EXPECT_EQ(between(lnot(col("a")), num(1), num(2))->height(), 3u);
+    // najviše dijete je low
+    EXPECT_EQ(between(col("a"), lnot(num(1)), num(2))->height(), 3u);
+    // najviše dijete je high, i to dvostruko dublje od ostalih
+    EXPECT_EQ(between(col("a"), num(1), lnot(lnot(num(2))), true)->height(), 4u);
+}
+
 } // namespace
 } // namespace lusql

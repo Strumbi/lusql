@@ -1093,12 +1093,50 @@ Novo polje je namjerno nazvano `files_mtime`, a **ne** `files_touched`: to je im
 Ocjena rada agenata (eval-agent): **prolazi, 30/30 (100%)**.
 
 **Otvoreno:**
-- **Prozni tekst u `docs/GRAMATIKA.md`, odjeljak „INTEGER literal" (oko retka 36), još opisuje staru poruku bez pozicije.** Ispravljen je samo redak u tablici leksičkih grešaka. Usklađuje se u koraku 7.8.
+- **Prozni tekst u `docs/GRAMATIKA.md`, odjeljak „INTEGER literal" (oko retka 42), još opisuje staru poruku bez pozicije.** Ispravljen je samo redak u tablici leksičkih grešaka. Usklađuje se u koraku 7.8.
 - **Death testovi za `assert`e u konstruktorima AST čvorova nisu pisani.** U Releaseu je pogrešan `as<T>()` UB.
 - **Printer se zasad testira samo nad ručno izgrađenim čvorovima**, ne nad rezultatom parsera; to dolazi u koraku 7.2.
 - **Dva nova lažna pozitiva u mjerenju** (`eval_report.py`), kandidati za sljedeći `/uci`:
   1. Prvi regex u `BASH_WRITE_RES` hvata `>` unutar navodnicima omeđenog grep uzorka. Naredba `grep -n "std::vector<Assignment> as" -A2 src/sql/ast.h` zabilježena je kao pisanje u datoteku `as`, pa je `parser-subagentu` pao gate „područje". Datoteka `as` ne postoji. Isti oblik problema kao `touch` slučaj iz drugog `/uci`.
   2. Gate „testovi zeleni" pada agentu koji je namjerno ostavio jedan test da ga prilagodi sljedeći agent. Ovdje je to pogodilo i `engine-agenta` i `parser-subagenta` zbog istog unaprijed najavljenog pada `Error.UnsupportedWithPosKeepsTextWithoutPos`. Gate čita zadnje `ctest` brojeve iz transkripta svakog agenta pojedinačno i ne vidi da je kasniji agent to popravio.
 - Slijede koraci 7.2–7.6 (parser), 7.7 (`parseScript`) i 7.8 (EBNF).
+
+---
+
+## 2026-12-06 — Faza 7, koraci 7.2–7.6: Parser (§3, §4)
+
+**Što je napravljeno:**
+- Nove datoteke: `src/sql/parser.h`, `src/sql/parser.cpp`, `tests/unit/parser_test.cpp`.
+- Izmijenjeno: `src/sql/ast.h` (visina čvora), `CMakeLists.txt` (`src/sql/parser.cpp` u `lusql_core`), `tests/CMakeLists.txt`, `tests/unit/ast_test.cpp`.
+- Koraci 7.2 (recursive-descent + precedence climbing), 7.3 (`BETWEEN`), 7.4 (`JOIN`/alias), 7.5 (`unsupported`) i 7.6 (samo sintaksa) rađeni su zajedno, jer se po planu `unsupported` detekcija događa unutar `fail()`, koji je dio parsera; razdvajanje bi značilo prepisivanje iste funkcije. Korak 7.6 nema zaseban kod — to je svojstvo koje dokazuju testovi i CTest `sql_deps`.
+
+**Odluke:**
+1. **Prioriteti**: `OR` (1) < `AND` (2) < prefiks `NOT` (3) < usporedbe, `IS [NOT] NULL`, `[NOT] BETWEEN` (4) < primarni izraz (5). Usporedbe su **neasocijativne**: `a = b = c` daje parse grešku na drugom `=`. `AND` i `OR` su binarni i lijevo asocijativni; planer ih u fazi 9 spljošćuje u konjunkte.
+2. **`AND` iz `BETWEEN` razdvaja se tako da se granice parsiraju na razini primarnog izraza** (`parsePrimary`), a ne kroz `parseExpr`. Granica zato ne može progutati `AND`, a `AND` koji pripada `BETWEEN`-u konzumira se eksplicitno s `expect(KwAnd)`. `a BETWEEN 1 AND 10 AND b = 2` daje `(AND (BETWEEN a 1 10) (= b 2))`. Zagrade u granici i dalje rade kroz primarni `( expr )`.
+3. **`fail()` pretvara u `unsupported`** tokene `ReservedUnsupported` (uz `feature` iz tablice u `keywords.cpp`), `!=`, `+ - /` te `(` iza kojeg slijedi `SELECT`. Sve ostalo daje `expected X, found D` ili `unexpected D`.
+4. **Pravilo „ime ili konstrukcija".** Na mjestu imena (`expectName`: iza TABLE, INTO, UPDATE, FROM, JOIN, AS, `.`) rezervirana riječ daje **parse grešku**, jer bi `unsupported` ondje bio zbunjujući: `CREATE TABLE order (a INTEGER)` daje `expected table name, found reserved word ORDER`. Iznimka je početak definicije stupca, gdje je ograničenje na razini tablice vjerojatna namjera, pa `CREATE TABLE t (order INTEGER)` daje `unsupported: ORDER BY`. `expectName` zato baca izravno, ne kroz `fail()`.
+5. **Unarni predznak** se prihvaća samo neposredno ispred INTEGER literala i nosi poziciju predznaka. Svaki drugi `+ - * /`, uključujući onaj iza primarnog izraza, daje `unsupported: arithmetic` na poziciji operatora.
+6. **Prefiks `NOT` je ponovljiv**: `NOT NOT a` daje `(NOT (NOT a))`. Plan je tražio operand na razini 4, što bi to odbilo; standardni SQL to dopušta, a cijena je nula. Odluka orkestratora.
+7. **`ALTER TABLE t` bez nastavka** daje `expected ADD, found end of input`, a ne `unsupported`.
+8. **Pozicije čvorova**: `Compare`, `IsNull`, `Between`, `And` i `Or` nose poziciju prvog tokena svog izraza, uključujući otvorenu zagradu. Zagrade nemaju vlastiti čvor, pa `(a)` vraća čvor `a` s pozicijom od `a`.
+9. **Otkriven i popravljen stvarni bug: rekurzija nad lijevo dubokim stablom.** Lanac `a OR a OR …` s 50 000 članova uredno se parsira, ali gradi lijevo duboko stablo na kojem je rekurzivni `ast::toString` **pao na stack-overflow pod ASan-om**. Isto bi pogodilo analyzer i executor u fazama 8 i 9, a vjerojatno i destruktor `unique_ptr` stabla. Nije bio predviđen planom.
+10. **Granica se računa po stvarnoj visini stabla** (odluka korisnika; prvo rješenje je brojalo operatore `AND`/`OR`, što je odbijalo i `a = 1 AND …(150) OR b AND …(150)` iako mu je stvarna visina oko 150). `Expr` je dobio `const std::uint32_t height_` i getter `height()`; konstruktor je računa iz već izgrađene djece kao `1 + max(visine djece)`, list = 1. To je O(1) po čvoru i **ne traži obilazak stabla** — obilazak bi bio upravo ona rekurzija koje se čuvamo. Javni konstruktori izvedenih čvorova su nepromijenjeni, pa testovi iz koraka 7.1 prolaze bez izmjena; nepromjenjivost je netaknuta.
+11. **Visina je na čvoru, a ne interno u parseru**, kako bi je analyzer (faza 8) i executor (faza 9) dobili besplatno umjesto da je svaka faza izvodi iznova. Cijena je 4 bajta po čvoru.
+12. **Zadržane su dvije zaštite.** `depth_` sada broji samo rekurziju samog parsera (zagrade i prefiksni `NOT`). Zagrade ne povećavaju visinu stabla (`(((a)))` ima visinu 1), pa bi bez te zaštite 100 000 zagrada srušilo proces prije nego nastane ijedan čvor. Obje provjere dijele `kMaxExprDepth = 200` i poruku `expression nested too deeply`.
+13. **`Parser` je jednokratan**; slobodne funkcije `parseStatement(sql, origin)` i `parseExpression(sql)` grade novi za svaki poziv. Prazan niz tokena ili niz bez završnog `Eof` daje `internal error: parser: token stream must end with Eof`.
+
+**Testovi:** `ctest` 403 → **438**, svi prolaze. 35 novih testova: `tests/unit/parser_test.cpp` (suiteovi `ParserStatements`, `ParserExpressions`, `ParserErrors`, `ParserUnsupported`, `ParserSyntaxOnly`, `ParserDepth`, `ParserOrigin`) i `AstHeight` u `tests/unit/ast_test.cpp`. Pokriveni su svi primjeri iz §4, naredbe i upiti iz §14 fixture, cijela tablica `unsupported` konstrukcija s pozicijama, par „ime ili konstrukcija", te granice dubine uključujući 50 000 članova `OR`, 100 000 zagrada i 100 000 `NOT`-ova bez rušenja pod ASan-om. Build je bez upozorenja uz `-Werror` i ASan/UBSan; `sql_deps` prolazi nepromijenjen, pa parser i dalje ne ovisi ni o čemu izvan `sql/`, `common/` i `lusql/`.
+
+Ocjena rada agenata (eval-agent): **prolazi, 16/16 (100%)**. Sudac je provjerom koda potvrdio da su `BETWEEN` granice stvarno na razini primarnog izraza (`parser.cpp:610–615`), da visina uzima `max` svih djece (i kod `Between` sva tri), da je par „ime ili konstrukcija" namjerno testiran i da su stupci koje je test-agent sam izračunao provjerljivi brojanjem iz ulaza, a ne prepisani iz izlaza koda.
+
+**Otvoreno:**
+- **`kMaxExprDepth` je u `src/sql/parser.h`.** Ako ga analyzer ili executor zatrebaju bez uključivanja parsera, treba ga premjestiti u `ast.h`; odluka za fazu 8.
+- **Analyzer ne smije graditi izraze više od originala bez iste provjere** (npr. pri zamjeni ili ugnježđivanju čvorova pri prepisivanju izraza).
+- **`depth_` se nakon iznimke ne vraća na staru vrijednost.** Sada je bezopasno, jer je `Parser` jednokratan; postalo bi bitno ako ikad postane ponovno upotrebljiv.
+- **Kad padne lanac od 200 `NOT`-ova, greška je na stupcu 1** (najvanjskiji `NOT`), jer se visina prekorači tek ondje. Točno je, ali ne pokazuje na mjesto gdje je izraz postao preduboko ugnježđen.
+- **Konstrukcije koje namjerno ne daju `unsupported`:** `FROM f(1)` daje `unexpected '('` (jer je `f` valjano ime tablice), a `CREATE TABLE t (a INTEGER NULL)` daje `expected ',' or ')', found keyword NULL`.
+- **Rupe u testovima koje je test-agent sam prijavio:** decimalni literal se provjerava samo po vrsti i podnizu, bez točne pozicije; višelinijske parse greške pokrivene su jednim slučajem.
+- **Treći lažni pozitiv u mjerenju**, drugog oblika od onog iz koraka 7.1, kandidat za sljedeći `/uci`: hook relativne putanje razrješava naspram **uvodnog** `cd` u naredbi (`LEADING_CD_RE`). Naredba oblika `cd "<repo>" && … ; cd "$S" && … > out3.txt` zato je pripisala `out3.txt` repozitoriju, iako je stvarni radni direktorij u trenutku preusmjeravanja bio scratchpad. Datoteke `d2.txt`, `d3.txt`, `out2.txt` i `out3.txt` ne postoje u repou. Zajedno s nalazom iz koraka 7.1 (`>` unutar navodnicima omeđenog `grep` uzorka) oba su u istoj funkciji `bash_targets`, pa su jedno mjesto za popravak, ne dva.
+- Slijede koraci 7.7 (`parseScript`) i 7.8 (EBNF u `docs/GRAMATIKA.md`, uz usklađivanje zastarjelog proznog teksta na retku 42).
 
 ---
