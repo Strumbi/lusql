@@ -1140,3 +1140,39 @@ Ocjena rada agenata (eval-agent): **prolazi, 16/16 (100%)**. Sudac je provjerom 
 - Slijede koraci 7.7 (`parseScript`) i 7.8 (EBNF u `docs/GRAMATIKA.md`, uz usklađivanje zastarjelog proznog teksta na retku 42).
 
 ---
+
+## 2026-12-06 — Faza 7, korak 7.7: parseScript (§3, §10)
+
+**Što je napravljeno:**
+- Nove datoteke: `src/sql/script.h`, `src/sql/script.cpp`, `tests/unit/script_test.cpp`.
+- Izmijenjeno: `src/sql/tokenizer.h` i `src/sql/tokenizer.cpp` (izdvojen `isSqlSpace`), `CMakeLists.txt` (`src/sql/script.cpp` u `lusql_core`), `tests/CMakeLists.txt`.
+
+**Odluke:**
+1. **`parseScript` vraća tekstove naredbi, ne AST** (korisnikova odluka). Potpis:
+   ```cpp
+   struct ScriptStatement { std::string text; SourcePos start; bool terminated = false; };
+   std::vector<ScriptStatement> parseScript(std::string_view sql, SourcePos origin = {});
+   ```
+   Svaki tekst zasebno prolazi kroz `Engine::execute()` u fazi 10, pa greška pogađa samo svoju naredbu — što traži §10 („greške ne prekidaju skriptu") — a jedina ulazna točka ostaje `execute()`.
+2. **Dijeljenje ide na razini znakova, a ne kroz tokenizer.** Da se cijeli ulaz tokenizira odjednom, jedna leksička greška u petoj naredbi oborila bi i prve četiri. Ovo je bilo otvoreno pitanje iz faze 6 i sada je zatvoreno.
+3. **`parseScript` nikad ne baca zbog sadržaja ulaza.** Nezatvoren string, `@`, `\0` i `/*` su mu obični bajtovi; greška nastaje tek kad pojedini tekst ode parseru. Nije `noexcept` samo zato što `std::vector` i `std::string` mogu baciti `bad_alloc`, i to piše u headeru.
+4. **`text` je vlastita kopija (`std::string`), a ne `string_view`**, pa ulaz ne mora nadživjeti rezultat. To je sigurnije za REPL buffer i za Engine u fazi 10, a cijena kopiranja je zanemariva.
+5. **Pravila dijeljenja:** granica je `;` izvan string literala i izvan `--` komentara; udvostručeni navodnik (`'it''s;'`) ne zatvara string; `--` unutar stringa je sadržaj; apostrof unutar `--` komentara ne otvara string; prazne naredbe (`;;`, sam razmak, sam komentar) se odbacuju; `;` nije dio teksta; razmaci na kraju se režu.
+6. **Komentar ostaje dio teksta naredbe** kad je unutar nje ili na njezinu kraju (`DELETE FROM t -- c` bez `;` daje tekst s komentarom), ali komentar iza zadnjeg `;` ne daje novu naredbu.
+7. **`start` je pozicija prvog značajnog bajta**, dakle nakon preskočenih razmaka i `--` komentara, i uvijek je apsolutna u izvornom tekstu. Polje `terminated` kaže je li naredba završila s `;`; zadnja naredba bez `;` nije terminirana. To polje postoji zbog faze 10 (REPL mora znati čeka li nastavak unosa).
+8. **Blok komentari `/* */` nisu podržani** (tokenizer ih odbija), pa pri dijeljenju **nemaju** posebno značenje: `;` unutar njih je obična granica. Ulaz `@; /* ; */ x` daje tri naredbe, od kojih svaka kasnije u parseru daje svoju grešku. To je namjerno — splitter ne smije poznavati sintaksu koju engine ne podržava.
+9. **Nezatvoren string guta ostatak skripte.** §10 ovdje traži otpornost, a ne oporavak: naredba ide do kraja ulaza s `terminated=false`, a `parseStatement(text, start)` prijavi `unterminated string literal` na **apsolutnoj** poziciji otvarajućeg navodnika u skripti.
+10. **Pozicije se računaju isključivo kroz `advancePos` iz `tokenizer.h`.** Splitter i tokenizer se time ne mogu razići oko `\n`, `\r` i `\r\n`.
+11. **Izdvojen `constexpr bool isSqlSpace(char)` u `tokenizer.h`**, uz `advancePos`. `script.cpp` je prvo imao vlastitu kopiju pravila o razmacima, jer je tokenizerova bila u anonimnom namespaceu. To je isti oblik problema zbog kojeg je u koraku 7.1 `advancePos` izdvojen kao jedino mjesto s pravilom brojanja, pa je kopija uklonjena: anonimni `isSpace` više ne postoji, a `isSqlSpace` sada koriste i tokenizer i splitter. Skup je nepromijenjen (`' ' \t \n \r \f \v`).
+
+**Testovi:** `ctest` 438 → **460**, svi prolaze. 22 nova testa u `tests/unit/script_test.cpp`: `IsSqlSpace` (uz `static_assert`e koji fiksiraju skup znakova), `ParseScript` (dijeljenje, stringovi, komentari, prazne naredbe, `\r\n`, `origin`, otpornost na `@`, `\0` i `/*`), `ParseScriptChain` (apsolutne pozicije end-to-end kroz `parseStatement`) i `ParseScriptStress` (100 000 naredbi i 4 MB nezatvoren string pod ASan-om, zajedno oko 212 ms). Build je bez upozorenja uz `-Werror` i ASan/UBSan; `sql_deps` prolazi nepromijenjen.
+
+Ocjena rada agenata (eval-agent): **prolazi, parser-subagent 10/10 i test-agent 12/12 (100%)**. Sudac je čitanjem `script.cpp` potvrdio da nema `throw` ni `errors::*` poziva i da svaka petlja troši barem jedan bajt, a stupac 23 u poruci o nezatvorenom stringu provjerio je ručnim brojanjem (`INSERT INTO t VALUES (` ima 22 znaka) umjesto da ga uzme na riječ. Prvi je to korak faze 7 u kojem **nijedan deterministički gate nije pao**.
+
+**Otvoreno:**
+- **Rupe u testovima koje je test-agent sam prijavio:** višebajtni UTF-8 u skripti i njegov utjecaj na stupce; kombinacija `origin` različitog od `{1,1}` s `parseStatement` u lančanom testu (zasebno su oba pokrivena); `bad_alloc`.
+- **Odluka za fazu 10:** REPL mora odlučiti što radi s naredbom koja ima `terminated=false` — čeka li nastavak unosa ili je izvršava. Polje postoji upravo zbog toga.
+- **Potpis `Engine::execute(sql, origin)`** ostaje prijedlog iz faze 7; odluka pada u fazi 10.
+- Slijedi korak 7.8 (EBNF u `docs/GRAMATIKA.md`, uz usklađivanje zastarjelog proznog teksta na retku 42) do kraja faze.
+
+---

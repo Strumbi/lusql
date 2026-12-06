@@ -12,10 +12,6 @@ namespace lusql {
 
 namespace {
 
-bool isSpace(char c) noexcept {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
-}
-
 bool isDigit(char c) noexcept {
     return c >= '0' && c <= '9';
 }
@@ -70,7 +66,7 @@ void Tokenizer::advance() noexcept {
 void Tokenizer::skipWhitespaceAndComments() {
     while (!atEnd()) {
         const char c = peek();
-        if (isSpace(c)) {
+        if (isSqlSpace(c)) {
             advance();
         } else if (c == '-' && i_ + 1 < src_.size() && peek(1) == '-') {
             // Komentar do kraja retka; sam newline nije dio komentara.

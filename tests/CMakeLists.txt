@@ -27,6 +27,7 @@ add_executable(lusql_tests
   unit/parser_test.cpp
   unit/rid_test.cpp
   unit/schema_test.cpp
+  unit/script_test.cpp
   unit/smoke_test.cpp
   unit/storage_engine_test.cpp
   unit/storage_index_test.cpp

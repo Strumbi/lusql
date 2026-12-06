@@ -22,6 +22,11 @@ constexpr void advancePos(SourcePos& p, char c) noexcept {
     }
 }
 
+// JEDINO pravilo o tome što je razmak (dijele ga Tokenizer i parseScript).
+constexpr bool isSqlSpace(char c) noexcept {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
 // Ručno pisani leksički analizator (§3). Pozicije su 1-based, a stupac se broji
 // u bajtovima (tab i svaki bajt >= 0x80 vrijede po jedan stupac).
 class Tokenizer {
