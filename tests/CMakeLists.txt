@@ -21,10 +21,12 @@ add_executable(lusql_tests
   unit/value_key_test.cpp
   unit/ident_test.cpp
   unit/in_memory_storage_test.cpp
+  unit/index_property_test.cpp
   unit/rid_test.cpp
   unit/schema_test.cpp
   unit/smoke_test.cpp
   unit/storage_engine_test.cpp
+  unit/storage_index_test.cpp
   unit/tri_test.cpp
   unit/type_test.cpp
   unit/value_test.cpp
@@ -61,7 +63,7 @@ add_test(NAME storage_deps
   COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/storage
           -DMODULE=storage
           "-DALLOWED=catalog/schema.h"
-          "-DALLOWED_PREFIXES=storage/|common/|lusql/"
+          "-DALLOWED_PREFIXES=storage/|common/|lusql/|index/"
           -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
 
 # Korak 5.1: index je list — smije ovisiti samo o common/ i lusql/ (ne catalog/, storage/, pipeline).

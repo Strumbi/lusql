@@ -1,4 +1,6 @@
 // Testovi sučelja StorageEngine / RowIterator (korak 4.1) preko minimalnog faka.
+#include "index/index.h"
+#include "lusql/error.h"
 #include "storage/storage_engine.h"
 
 #include <gtest/gtest.h>
@@ -56,6 +58,10 @@ class FakeStorage final : public StorageEngine {
         }
         return std::make_unique<FakeIterator>(std::move(items));
     }
+
+    void createIndex(TableId, std::string, std::size_t, IndexKind) override {}
+    void dropIndex(TableId, std::string_view) override {}
+    const Index& index(TableId, std::string_view) override { throw errors::internal("fake"); }
 
   private:
     bool* destroyed_;

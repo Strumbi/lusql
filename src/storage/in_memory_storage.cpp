@@ -1,9 +1,13 @@
 #include "storage/in_memory_storage.h"
 
+#include "index/btree_index.h"
+#include "index/hash_index.h"
+#include "index/value_key.h"
 #include "lusql/error.h"
 
 #include <cstddef>
 #include <string>
+#include <string_view>
 
 namespace lusql {
 
@@ -48,6 +52,27 @@ Row padded(const Row& row, std::size_t width) {
     if (out.size() < width)
         out.resize(width, kNull);
     return out;
+}
+
+std::unique_ptr<Index> makeIndex(IndexKind k, Type t) {
+    switch (k) {
+    case IndexKind::Hash:
+        return std::make_unique<HashIndex>(t);
+    case IndexKind::BTree:
+        return std::make_unique<BTreeIndex>(t);
+    }
+    throw errors::internal("storage: unknown index kind");
+}
+
+// Ključ spremljenog retka; kratki red (nakon ADD COLUMN) daje NULL bez kopiranja retka.
+const Value& keyAt(const Row& stored, std::size_t col) {
+    static const Value kNullValue{kNull};
+    return col < stored.size() ? stored[col] : kNullValue;
+}
+
+[[noreturn]] void unknownIndex(std::string_view name, TableId id) {
+    throw errors::internal("storage: unknown index " + std::string(name) + " in table " +
+                           std::to_string(id));
 }
 
 } // namespace
@@ -129,8 +154,25 @@ RID InMemoryStorage::insert(TableId id, const Row& row) {
     if (t.slots.size() >= kMaxSlots) {
         throw errors::internal("storage: table " + std::to_string(id) + " is full (rid capacity)");
     }
+    Slot s{false, row}; // kopija može baciti dok još ništa nije promijenjeno
     const RID rid = ridFromIndex(t.slots.size());
-    t.slots.push_back(Slot{false, row});
+    t.slots.push_back(std::move(s));
+    // Best-effort rollback (npr. bad_alloc): već ažurirani indeksi se vraćaju obrnutim redom.
+    std::size_t done = 0;
+    try {
+        for (; done < t.indexes.size(); ++done) {
+            IndexEntry& e = t.indexes[done];
+            e.index->insert(row[e.column], rid);
+        }
+    } catch (...) {
+        while (done > 0) {
+            --done;
+            IndexEntry& e = t.indexes[done];
+            e.index->remove(row[e.column], rid);
+        }
+        t.slots.pop_back();
+        throw;
+    }
     return rid;
 }
 
@@ -161,7 +203,39 @@ void InMemoryStorage::update(TableId id, RID rid, const Row& row) {
                                std::to_string(id));
     }
     checkRow(t.types, id, row);
-    t.slots[i].row = row;
+    Slot& slot = t.slots[i];
+    Row newRow = row; // kopija prije ikakve izmjene
+    // Redoslijed je "insert novog ključa, pa remove starog" (logički isto kao obrnuto), ali
+    // omogućuje rollback ako drugi korak padne. Rollback je best-effort (bad_alloc).
+    std::vector<std::size_t> applied;
+    applied.reserve(t.indexes.size());
+    try {
+        for (std::size_t k = 0; k < t.indexes.size(); ++k) {
+            IndexEntry& e = t.indexes[k];
+            const Value& oldK = keyAt(slot.row, e.column);
+            const Value& newK = newRow[e.column];
+            const bool oldOk = isIndexable(oldK);
+            const bool newOk = isIndexable(newK);
+            if ((!oldOk && !newOk) || (oldOk && newOk && keyEquals(oldK, newK)))
+                continue;
+            e.index->insert(newK, rid);
+            try {
+                e.index->remove(oldK, rid);
+            } catch (...) {
+                e.index->remove(newK, rid);
+                throw;
+            }
+            applied.push_back(k);
+        }
+    } catch (...) {
+        for (std::size_t j = applied.size(); j > 0; --j) {
+            IndexEntry& e = t.indexes[applied[j - 1]];
+            e.index->remove(newRow[e.column], rid);
+            e.index->insert(keyAt(slot.row, e.column), rid);
+        }
+        throw;
+    }
+    slot.row = std::move(newRow);
 }
 
 void InMemoryStorage::remove(TableId id, RID rid) {
@@ -176,8 +250,54 @@ void InMemoryStorage::remove(TableId id, RID rid) {
         throw errors::internal("storage: rid " + ridText(rid) + " is deleted in table " +
                                std::to_string(id));
     }
+    for (IndexEntry& e : t.indexes)
+        e.index->remove(keyAt(slot.row, e.column), rid);
     slot.deleted = true;
     slot.row = Row{};
+}
+
+InMemoryStorage::IndexEntry* InMemoryStorage::findIndex(Table& t, std::string_view name) noexcept {
+    for (IndexEntry& e : t.indexes) {
+        if (e.name == name)
+            return &e;
+    }
+    return nullptr;
+}
+
+void InMemoryStorage::createIndex(TableId id, std::string name, std::size_t column,
+                                  IndexKind kind) {
+    Table& t = tableOrThrow(id);
+    if (findIndex(t, name)) {
+        throw errors::internal("storage: index " + name + " already exists in table " +
+                               std::to_string(id));
+    }
+    if (column >= t.types.size()) {
+        throw errors::internal("storage: column " + std::to_string(column) +
+                               " out of range in table " + std::to_string(id));
+    }
+    auto idx = makeIndex(kind, t.types[column]);
+    for (std::size_t i = 0; i < t.slots.size(); ++i) {
+        const Slot& slot = t.slots[i];
+        if (!slot.deleted)
+            idx->insert(keyAt(slot.row, column), ridFromIndex(i));
+    }
+    t.indexes.push_back(IndexEntry{std::move(name), column, std::move(idx)});
+}
+
+void InMemoryStorage::dropIndex(TableId id, std::string_view name) {
+    Table& t = tableOrThrow(id);
+    IndexEntry* e = findIndex(t, name);
+    if (!e)
+        unknownIndex(name, id);
+    t.indexes.erase(t.indexes.begin() + (e - t.indexes.data()));
+}
+
+const Index& InMemoryStorage::index(TableId id, std::string_view name) {
+    Table& t = tableOrThrow(id);
+    IndexEntry* e = findIndex(t, name);
+    if (!e)
+        unknownIndex(name, id);
+    return *e->index;
 }
 
 std::unique_ptr<RowIterator> InMemoryStorage::scan(TableId id) {

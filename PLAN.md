@@ -137,8 +137,8 @@ lusql/
 - [x] 3. `BTreeIndex`: `std::map<Value, std::vector<RID>>` s vlastitim komparatorom (opcijski kasnije pravi B+-tree, iza istog sučelja). Otvorene granice za `>`, `<` i `BETWEEN`.
 - [x] 4. Duplikati: ključ → lista RID-ova; `remove` miče samo jedan RID, ključ se briše kad je lista prazna.
 - [x] 5. NULL se preskače pri `insert/remove` (odluka iz faze 0).
-- [ ] 6. **Integracija u storage:** storage drži indekse po tablici i u `insert/update/delete` ažurira **sve** indekse (update = remove stari ključ + insert novi). Storage je jedino mjesto koje mijenja retke.
-- [ ] 7. `createIndex` na tablici s podacima odmah gradi indeks skeniranjem; `dropTable` briše indekse.
+- [x] 6. **Integracija u storage:** storage drži indekse po tablici i u `insert/update/delete` ažurira **sve** indekse (update = remove stari ključ + insert novi). Storage je jedino mjesto koje mijenja retke.
+- [x] 7. `createIndex` na tablici s podacima odmah gradi indeks skeniranjem; `dropTable` briše indekse.
 
 **Testovi:** duplikati; brisanje jednog od više RID-ova; NULL ne ulazi; nakon nasumičnog niza insert/update/delete rezultat `lookup/range` == rezultat filtriranog scana (property test, §15).
 

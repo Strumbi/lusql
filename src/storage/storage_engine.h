@@ -13,10 +13,14 @@
 
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace lusql {
+
+class Index; // index/index.h; ovdje samo forward deklaracija da sučelje ostane lagano
 
 using ScanItem = std::pair<RID, Row>;
 
@@ -62,11 +66,11 @@ class StorageEngine {
     // Baca internal za id 0 (kInvalidTableId), već postojeći id ili praznu listu tipova.
     virtual void createTable(TableId id, std::vector<Type> columnTypes) = 0;
 
-    // Briše tablicu sa svim redcima. Baca internal za nepoznat id.
+    // Briše tablicu sa svim redcima i svim njezinim indeksima. Baca internal za nepoznat id.
     virtual void dropTable(TableId id) = 0;
 
     // Dodaje stupac na kraj. Postojeći retci se ne prepisuju; get i scan za njih vraćaju NULL.
-    // Baca internal za nepoznat id.
+    // Ne dira indekse (pozicije postojećih stupaca su stabilne). Baca internal za nepoznat id.
     virtual void addColumn(TableId id, Type type) = 0;
 
     // Sprema red i vraća njegov RID. Red mora imati točno trenutnu širinu tablice, a tipovi
@@ -90,6 +94,22 @@ class StorageEngine {
     // Otvara lijeni iterator po živim redovima (vidi ugovor u RowIterator).
     // Baca internal za nepoznat id.
     virtual std::unique_ptr<RowIterator> scan(TableId id) = 0;
+
+    // Stvara indeks `name` nad stupcem `column` i odmah ga gradi iz postojećih živih redova
+    // (kratki red -> NULL -> ne ulazi). Tip ključa = tip stupca. Jaka garancija: indeks se gradi
+    // sa strane i tek onda dodaje. Ime se uspoređuje točno (bajt po bajt). Baca internal:
+    // - nepoznata tablica (zajednička poruka)
+    // - "storage: index NAME already exists in table N"
+    // - "storage: column I out of range in table N"
+    virtual void createIndex(TableId id, std::string name, std::size_t column, IndexKind kind) = 0;
+
+    // Uklanja indeks (i kompenzacija u engineu ako korak u Catalogu ne uspije). Baca internal:
+    // - "storage: unknown index NAME in table N"
+    virtual void dropIndex(TableId id, std::string_view name) = 0;
+
+    // Read-only pristup za IndexScan. Referenca vrijedi do dropIndex/dropTable te tablice;
+    // pozivatelj odmah kopira rezultat lookup/range (vector<RID>). Baca internal kao dropIndex.
+    virtual const Index& index(TableId id, std::string_view name) = 0;
 
   protected:
     StorageEngine() = default;

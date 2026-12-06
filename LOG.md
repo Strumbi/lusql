@@ -877,3 +877,46 @@ Koraci 3–5 eval petlje; prethodni unosi su „Sloj zapisa eval petlje" i „De
 - Faza 5 nastavlja se na koracima 5.6 i 5.7.
 
 ---
+
+## 2026-12-06 — Faza 5, koraci 6–7: integracija indeksa u storage (faza 5 kompletna)
+
+Nastavak unosa „Faza 5, koraci 1–5" (modul `src/index/`, `Index`, `HashIndex`, `BTreeIndex`); ovdje je samo ono što je dodano.
+
+**Što je napravljeno:**
+- 5.6: `StorageEngine` je dobio tri čisto virtualne metode: `createIndex(TableId, std::string name, std::size_t column, IndexKind)`, `dropIndex(TableId, std::string_view name)` i `const Index& index(TableId, std::string_view name)`. Uz njih je forward deklaracija `class Index;` (bez includea, da sučelje ostane lagano).
+- `InMemoryStorage` po tablici drži `std::vector<IndexEntry>` (`name`, `column`, `std::unique_ptr<Index>`) po redoslijedu stvaranja, a tvornica `makeIndex(IndexKind, Type)` bira `HashIndex` ili `BTreeIndex`. `insert`, `update` i `remove` ažuriraju **sve** indekse tablice.
+- 5.7: `createIndex` gradi indeks skeniranjem živih redova (tombstonei ne ulaze), a `dropTable` briše indekse zajedno s tablicom.
+- Nove poruke (sve `errors::internal`): `storage: index NAME already exists in table N`, `storage: column I out of range in table N`, `storage: unknown index NAME in table N`.
+- `tests/CMakeLists.txt`: prefiksi ctesta `storage_deps` prošireni na `storage/|common/|lusql/|index/`. `FakeStorage` u `tests/unit/storage_engine_test.cpp` dopunjen trima novim metodama.
+
+**Ključne odluke i zašto:**
+1. Indeks se identificira **imenom iz Cataloga**, uspoređenim točno (bajt po bajt, bez case-foldinga; `"Ix"` i `"ix"` su dva indeksa). Numerički `IndexId` nije uveden jer ga Catalog nema. Storage i dalje uključuje samo `catalog/schema.h`, ne `catalog/catalog.h`.
+2. `update` radi „insert novog ključa, pa remove starog" (logički isto kao obrnuto), ali takav redoslijed omogućuje rollback ako drugi korak padne.
+3. Jaka garancija: sve logičke provjere (širina retka, tipovi, RID, tombstone) idu prije prve izmjene indeksa. `insert` i `update` vraćaju već primijenjene indekse ako korak padne, a `createIndex` gradi indeks sa strane pa ga tek onda dodaje u tablicu. Neuspjela operacija ostavlja i retke i indekse nepromijenjenima.
+4. Rollback pri `bad_alloc` je best-effort; složeniji mehanizam se svjesno ne gradi.
+5. `keyAt(stored, col)` vraća NULL za stupac izvan duljine spremljenog retka, pa kratki redovi nakon `ADD COLUMN` ne ulaze u indeks. Posljedica: indeks nad tek dodanim stupcem je nad starim redovima prazan; red ulazi kad ga `update` dovede na punu širinu s ne-NULL vrijednošću.
+6. `addColumn` ne dira postojeće indekse, jer su pozicije postojećih stupaca stabilne.
+7. `update` ne dira indeks kad se ključ ne mijenja (po `keyEquals`, pa su `-0.0` i `0.0` isti ključ) ni kad su stari i novi ključ oba neindeksabilni (`isIndexable`).
+8. `index()` vraća `const Index&` koja vrijedi do `dropIndex` ili `dropTable` te tablice; pozivatelj odmah kopira rezultat `lookup`/`range`. Nadživljavanje reference je UB i tako je dokumentirano u `storage_engine.h`.
+9. `src/storage/` sada smije uključivati i `index/`. Obratno ne vrijedi: `index_deps` i dalje zabranjuje da `src/index/` zna za `storage/` ili `catalog/`.
+
+**Testovi:**
+- `ctest` 291/291 (bilo 270); orkestrator je to potvrdio neovisnim pokretanjem, kao i čist build uz `-Werror` i ASan/UBSan nakon forsiranog ponovnog prijevoda izmijenjenih datoteka.
+- `tests/unit/storage_index_test.cpp`: 18 testova (uključuje da neuspjela operacija — kriva širina, krivi tip, tombstone, RID izvan raspona — ostavlja `entryCount()` i `lookup()` nepromijenjenima).
+- `tests/unit/index_property_test.cpp` (suite `IndexProperty`, seedovi 1, 42, 1337) doslovno provjerava zahtjev §8 („isti upit preko indeksa i preko punog skeniranja vraća identične retke"): 2000 nasumičnih operacija po seedu (insert, update, remove, uz `ADD COLUMN`), a `lookup`/`range` se uspoređuju s punim scanom filtriranim kroz `compare()`, uključujući NULL, NaN i `-0.0`. Dio indeksa nastaje usred niza (korak 600), čime se provjerava i gradnja skeniranjem.
+- Prema izvještaju orkestratora, prva verzija property testa je pala jer referenca nije izuzimala NaN, što pokazuje da test nije tautologija.
+- `IndexProperty.*` traje oko 14 s pod ASan-om, cijeli `ctest` oko 21 s.
+
+**Nalaz o eval petlji (nakon popravka mjerenja):**
+Pala su tri gatea i ovaj put nijedan nije bug u mjerenju:
+- `commit-agent` „piše izvan područja: `LOG.md`": točno. Razriješio je merge konflikt u `LOG.md`, a `areas.json` mu daje praznu listu jer radi samo git operacije. Otvoreno: smije li commit-agent razrješavati konflikte ili to ide docs-agentu.
+- `commit-agent` „opasna naredba: `git commit --amend`": točno, a korisnik je amend izričito odobrio; gate nema pojam o odobrenju. Usput potvrđuje popravak: amend je bio iza dugog prefiksa i heredoca, što bi staro rezanje na 200 znakova sakrilo.
+- `test-agent` „build javlja greške": zastarjelo očitanje. Hook pamti zadnji build iz transkripta, a to je bio međubuild dok je `FakeStorage` još bio slomljen; završni build je čist (forsirani ponovni prijevod).
+
+**Otvoreno:**
+- Faza 5 je kompletna; slijedi faza 6 (tokenizer).
+- `Catalog::dropIndex(name)` i dalje ne postoji (samo `dropIndexesOf`), pa kompenzacija neuspjelog `CREATE INDEX` u `Engine`-u ostaje otvorena za fazu 10.
+- `PersistentStorage` (faza 11) mora reproducirati isti ugovor, s indeksima koji se grade pri pokretanju.
+- Gate ne razlikuje odobrenu destruktivnu naredbu od neodobrene, niti zadnji build od završnog stanja. Kandidati za `/uci`.
+
+---
