@@ -20,7 +20,7 @@ import time
 # imati metu `touch`-a u files_written, pa im gate "područje" ondje daje lažni pad
 # (povijest se ne prepisuje — vidi LOG.md). files_mtime NIJE v1 polje files_touched,
 # koje je značilo čitanje i pisanje pomiješano.
-SCHEMA = 5
+SCHEMA = 6
 
 PHASE_RE = re.compile(r"^## Faza (\d+)\s*[—-]\s*(.*)$")
 SUB_RE = re.compile(r"^### (\d+[a-z])\.")

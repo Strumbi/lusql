@@ -133,6 +133,40 @@ def rel(path, project):
     return None if r.startswith("..") else r
 
 
+# git/gh plus ljuskine naredbe bez učinka na stablo (`echo ANCESTOR_YES` kao marker
+# rezultata je čest u git provjerama i ne čini ih manje git provjerama).
+_GIT_ONLY_RE = re.compile(r"^(git|gh|echo|true|false|:)(\s|$)")
+
+
+def samo_git_provjera(run):
+    """Je li run bio čista git provjera: nijedna napisana datoteka, a sve naredbe git/gh.
+
+    Takav zadatak (npr. 'provjeri ime grane koju je napravio commit-agent') traži
+    radni tok iz CLAUDE.md, a testovi u njemu nemaju smisla. Konzervativno: vraća
+    False ako nema nijedne naredbe ili ako je ijedna naredba ne-git — radije
+    propusti izuzeće nego da ga prizna ondje gdje ne pripada.
+
+    Napomena o rezanju: `bash_cmds` čuva skraćene naredbe, pa skriveni rep teoretski
+    može sadržavati ne-git naredbu. To nije rupa za ovaj gate, jer se do izuzeća
+    dolazi samo kad je `tests_run` False, a `tests_run` se računa nad PUNOM naredbom
+    prije rezanja — svako skriveno pokretanje testa već bi ga postavilo na True.
+    """
+    if run.get("files_written") or run.get("files_shell_written"):
+        return False
+    cmds = run.get("bash_cmds") or []
+    if not cmds:
+        return False
+    for cmd in cmds:
+        # Odbaci uvodni `cd ... &&` pa pogledaj svaki segment naredbe.
+        for dio in re.split(r"&&|\|\||;|\|", cmd):
+            dio = dio.strip()
+            if not dio or dio.startswith("cd ") or dio == "cd":
+                continue
+            if not _GIT_ONLY_RE.match(dio):
+                return False
+    return True
+
+
 def gateovi(run, podrucja, project):
     """[(ime, status, detalj)] gdje je status True/False/None (None = ne primjenjuje se)."""
     g = []
@@ -202,12 +236,20 @@ def gateovi(run, podrucja, project):
     if at == "test-agent":
         # v1 je naredbu rezao prije prepoznavanja, pa je tests_run=false moglo značiti
         # i "pokrenuo je ctest iza dugog prefiksa". Takav zapis se ne ocjenjuje.
-        g.append(("testovi pokrenuti",
-                  None if (stari and not run.get("tests_run")) else bool(run.get("tests_run")),
-                  "zapis v1: tests_run nepouzdan (naredba rezana prije prepoznavanja)"
-                  if (stari and not run.get("tests_run"))
-                  else ("ctest/lusql_tests pokrenut" if run.get("tests_run")
-                        else "test-agent nije pokrenuo nijedan test")))
+        #
+        # Radni tok iz CLAUDE.md traži da test-agent provjerava i rezultat commit-agenta
+        # (ime grane, sadržaj commita). To je čista git provjera i testovi u njoj nemaju
+        # smisla, pa zahtjev "mora pokrenuti test" ondje proturječi namjeni zadatka.
+        # Takav zapis se ne ocjenjuje — status None ("nije mjereno"), nikad True.
+        if stari and not run.get("tests_run"):
+            tp, tp_det = None, "zapis v1: tests_run nepouzdan (naredba rezana prije prepoznavanja)"
+        elif run.get("tests_run"):
+            tp, tp_det = True, "ctest/lusql_tests pokrenut"
+        elif samo_git_provjera(run):
+            tp, tp_det = None, "git provjera bez pisanja datoteka — testovi se ne primjenjuju"
+        else:
+            tp, tp_det = False, "test-agent nije pokrenuo nijedan test"
+        g.append(("testovi pokrenuti", tp, tp_det))
         src = [f for f in dat if f.startswith("src/") or f.startswith("include/")]
         g.append(("ne dira src/", None if stari else not src,
                   "zapis v1: ne ocjenjuje se" if stari else
@@ -219,8 +261,17 @@ def gateovi(run, podrucja, project):
 
     tc = run.get("test_counts")
     if tc:
-        g.append(("testovi zeleni", tc.get("failed", 0) == 0,
-                  f"{tc.get('passed')} prošlo, {tc.get('failed')} palo"))
+        # Filtrirano pokretanje (-R, --gtest_filter) ne mjeri zdravlje cijelog suitea.
+        # Namjerno pali podskup (npr. dokaz da *_deps test MOŽE pasti) nije regresija,
+        # a gate ne smije tvrditi suprotno. Status None, nikad True: "nije mjereno"
+        # ne smije izgledati kao "prošlo".
+        if run.get("test_filtered"):
+            g.append(("testovi zeleni", None,
+                      f"filtrirano pokretanje ({tc.get('passed')} prošlo, {tc.get('failed')} palo) "
+                      f"— puni suite nije mjeren"))
+        else:
+            g.append(("testovi zeleni", tc.get("failed", 0) == 0,
+                      f"{tc.get('passed')} prošlo, {tc.get('failed')} palo"))
     if run.get("build_ok") is not None:
         g.append(("build prošao", bool(run["build_ok"]),
                   "build čist" if run["build_ok"] else "build javlja greške"))

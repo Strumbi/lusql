@@ -55,6 +55,13 @@ Neovisne podzadatke (npr. faza 3 i 6) smiješ pokrenuti paralelno, ali nikad dva
 **c) Testovi.** Delegiraj **test-agentu** pisanje testova iz stavke "Testovi" te faze i uputa
 implementatora, zatim build i pokretanje cijelog test suitea.
 
+> **Negativni dokaz ne smije mutirati `src/`.** Kad tražiš dokaz da test koji provjerava strukturu
+> (npr. ctest `*_deps`) stvarno **može** pasti, ne daj test-agentu da privremeno izmijeni datoteku u
+> `src/`. Umjesto toga: kopija stabla u scratchpadu, ili trajni test koji provjeru primijeni na fixture
+> s nedopuštenim includeom. Mutacija `src/` obara gateove `područje` i `ne dira src/`, a gate ne može
+> razlikovati namjernu i vraćenu izmjenu od stvarnog prekršaja. Odgovornost je tvoja, ne agentova —
+> smiješ tražiti dokaz, ali ne na način koji obara gate. (Uvedeno nakon faze 8; vidi `LOG.md`.)
+
 **d) Popravci.** Ako ima FAIL-ova, proslijedi reproducer **odgovornom domenskom agentu** (ne test-agentu)
 i ponovi (c). Najviše **3 kruga**; nakon toga stani i pitaj korisnika uz sažetak problema.
 
