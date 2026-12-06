@@ -11,6 +11,7 @@ FetchContent_MakeAvailable(googletest)
 
 # Jedna datoteka po modulu; novi moduli se dodaju u ovaj popis.
 add_executable(lusql_tests
+  unit/ast_test.cpp
   unit/catalog_serialize_test.cpp
   unit/catalog_storage_index_test.cpp
   unit/catalog_test.cpp
@@ -23,8 +24,10 @@ add_executable(lusql_tests
   unit/ident_test.cpp
   unit/in_memory_storage_test.cpp
   unit/index_property_test.cpp
+  unit/parser_test.cpp
   unit/rid_test.cpp
   unit/schema_test.cpp
+  unit/script_test.cpp
   unit/smoke_test.cpp
   unit/storage_engine_test.cpp
   unit/storage_index_test.cpp
