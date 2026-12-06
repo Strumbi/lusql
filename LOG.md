@@ -1028,3 +1028,19 @@ Ocjena rada agenata (eval-agent): **prolazi, 15/16 (94%)**. Sudac je potvrdio da
 - Faza 6 je kompletna; slijedi faza 7 (AST i parser).
 
 ---
+
+## 2026-12-06 — areas.json: CMakeLists.txt u području implementatora (izvan koraka plana)
+
+**Što je napravljeno:**
+- U `.claude/evals/areas.json` dodan je `CMakeLists.txt` u područje pisanja `parser-subagenta`, `storage-agenta` i `ui-agenta` (dosad ga je imao samo `engine-agent`).
+- Dodan je ključ `_cmakelists` s obrazloženjem. `eval_report.py` filtrira ključeve koji počinju s `_`, pa ne ulazi u izvještaj kao ime agenta.
+
+**Zašto:** `CLAUDE.md` nalaže da novi `.cpp` ručno uđe u popis izvora `lusql_core`, jer se izvori ne skupljaju globom. Dosad to nije smio nijedan implementator osim `engine-agenta`, pa je u fazi 6 gate „područje" pao za `parser-subagenta`, iako je izmjenu naložio orkestrator. Pravilo je postojalo na dva mjesta i te su se dvije strane gušile, isti oblik proturječja kao `commit-agent`/`LOG.md` iz prvog `/uci`. Alternativa (dodatni krug `engine-agenta` po fazi za tri retka) odbijena je kao neproporcionalna. Odluku je donio korisnik.
+
+**Nuspojava: gateovi se računaju retroaktivno.** `eval_report.py` ne čita presudu iz zapisa, nego je svaki put iznova računa iz **tekuće** `areas.json`. Ova je izmjena zato poništila već zabilježeni pali gate iz faze 6: ukupan broj palih gateova u cijeloj povijesti pao je sa 7 na 6, a oba poziva `parser-subagenta` sada stoje kao OK. Izmjena definicije područja dakle mijenja i sud o prošlom radu. To je bitno za `/uci`, koji gradi lekcije na ponovljenim obrascima: dokaz koji je jučer postojao danas može nestati. Ocjene `eval-agenta` to ne dijele, jer su u zapise spremljene kao tekst (zato izvještaj za fazu 6 i dalje navodi stari nalaz o `CMakeLists.txt`).
+
+**Provjereno (test-agent):** JSON je valjan; `eval_report.py` radi bez argumenata i s `--sve`; `py_compile` prolazi za hookove i alate; samotest `eval_capture.py --selftest` izlazi s 0, stdout prazan, dnevnik ostaje na 221 retku; nijedno postojeće područje nije uklonjeno ni promijenjeno, `"commit-agent": []` je i dalje prazna lista. C++ kod nije dirnut.
+
+**Otvoreno:** Gate „područje" više ne štiti root `CMakeLists.txt` od šire izmjene od dodavanja izvora u `lusql_core`; na to sada pazi pregled diffa i `test-agent`. Ako se pokaže da je to premalo, sljedeći `/uci` može uvesti uži gate (npr. dopustiti implementatoru samo izmjene unutar popisa izvora).
+
+---

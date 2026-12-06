@@ -1,5 +1,6 @@
 {
   "_opis": "Područja pisanja po agentu, izvedena iz 'Tvoje područje' u .claude/agents/*.md i iz strukture repozitorija u PLAN.md. Koristi ih .claude/tools/eval_report.py za gate 'područje'. Čitanje nije ograničeno — ograničeno je samo pisanje. Prazna lista znači da agent ne smije pisati nijednu datoteku (commit-agent radi samo git operacije).",
+  "_cmakelists": "Root CMakeLists.txt je u području svakog implementatora, jer CLAUDE.md nalaže da novi .cpp ručno uđe u popis izvora lusql_core (izvori se ne skupljaju globom). Bez toga bi svaka faza tražila dodatni krug engine-agenta za tri retka. Odluka korisnika nakon faze 6; vidi LOG.md.",
   "engine-agent": [
     "src/common/",
     "src/analyzer/",
@@ -11,16 +12,19 @@
   ],
   "parser-subagent": [
     "src/sql/",
-    "docs/GRAMATIKA.md"
+    "docs/GRAMATIKA.md",
+    "CMakeLists.txt"
   ],
   "storage-agent": [
     "src/catalog/",
     "src/storage/",
-    "src/index/"
+    "src/index/",
+    "CMakeLists.txt"
   ],
   "ui-agent": [
     "src/cli/",
-    "src/ui/"
+    "src/ui/",
+    "CMakeLists.txt"
   ],
   "test-agent": [
     "tests/",
