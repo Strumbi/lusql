@@ -259,6 +259,43 @@ TEST(ParserErrors, MoreTexts) {
     expectParseStmt("SELECT a FROM", 14, "expected table name, found end of input");
 }
 
+// Korak 7.8: iza zareza u projekciji `*` nije dopušten, pa poruka ne smije spominjati `*` kao
+// opciju.
+TEST(ParserErrors, ProjectionItemAfterCommaExpectsOnlyColumn) {
+    expectParseStmt("SELECT a, * FROM t", 11, "expected column name, found '*'");
+    expectParseStmt("SELECT a, FROM t", 11, "expected column name, found keyword FROM");
+    expectParseStmt("SELECT * , a FROM t", 10, "expected FROM, found ','");
+    expectUnsupportedStmt("SELECT a, t.* FROM t", 13, "qualified *");
+    expectUnsupportedStmt("SELECT a, b, 1 FROM t", 14, "expressions in select list");
+    expectUnsupportedStmt("SELECT a, order FROM t", 11, "ORDER BY");
+    EXPECT_EQ(st("SELECT a, b FROM t"), "(SELECT (a b) (FROM t))");
+}
+
+// Regresija: poruke za prvu stavku projekcije se nisu smjele promijeniti.
+TEST(ParserErrors, ProjectionFirstItemMessagesUnchanged) {
+    expectParseStmt("SELECT FROM t", 8, "expected column name or '*', found keyword FROM");
+    expectUnsupportedStmt("SELECT u.* FROM users u", 10, "qualified *");
+    EXPECT_EQ(st("SELECT * FROM t"), "(SELECT (*) (FROM t))");
+}
+
+// Korak 7.8: ograničenja i rubni slučajevi iz docs/GRAMATIKA.md.
+TEST(ParserErrors, DocumentedEdgeCases) {
+    expectParseExpr("a IS NULL IS NULL", 11, "unexpected keyword IS");
+    expectParseExpr("x.y.z = 1", 4, "unexpected '.'");
+    // `--` je komentar, pa iza `=` nema izraza.
+    expectParseExpr("a = --5", 8, "expected expression, found end of input");
+    expectUnsupportedExpr("a = - -5", 5, "arithmetic");
+    expectUnsupportedExpr("a BETWEEN 1 + 2 AND 3", 13, "arithmetic");
+    expectParseStmt("DROP t", 6, "expected TABLE, found identifier 't'");
+    expectParseStmt("SELECT * FROM f(1)", 16, "unexpected '('");
+    expectUnsupportedStmt("CREATE TABLE t (a INTEGER, CONSTRAINT c)", 28, "constraints");
+}
+
+TEST(ParserSyntaxOnly, ExpressionsAcceptedInValuesAndSet) {
+    EXPECT_EQ(st("UPDATE t SET a = b = 1"), "(UPDATE t (SET (a (= b 1))))");
+    EXPECT_EQ(st("INSERT INTO t VALUES (a = 1)"), "(INSERT t (VALUES ((= a 1))))");
+}
+
 TEST(ParserErrors, PositionOnLaterLine) {
     expectStmtError("SELECT *\nFROM t\nWHERE a >", ErrorKind::Parse,
                     perr(3, 10, "expected expression, found end of input"), SourcePos{3, 10});

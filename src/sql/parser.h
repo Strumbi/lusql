@@ -74,7 +74,8 @@ class Parser {
     ast::StmtPtr parseSelect(const Token& start);
     ast::ColumnDef parseColumnDef();
     ast::TableRef parseTableRef();
-    std::unique_ptr<const ast::ColumnRef> parseProjectionItem();
+    // expected: "column name or '*'" za prvu stavku, "column name" za svaku iza zareza.
+    std::unique_ptr<const ast::ColumnRef> parseProjectionItem(std::string_view expected);
     ast::ExprPtr parseOptionalWhere();
 
     // Izrazi

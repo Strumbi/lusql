@@ -168,7 +168,7 @@ lusql/
 - [x] 5. Prepoznavanje konstrukcija izvan opsega (§4) i bacanje `unsupported: GROUP BY` itd. (`LEFT JOIN`, `ORDER BY`, subquery `(SELECT`, `COUNT(`, aritmetika `+ - * /`, `PRIMARY KEY`…).
 - [x] 6. Parser provjerava **samo sintaksu** (ne zna za catalog).
 - [x] 7. `parseScript()` — dijeli ulaz na više naredbi po `;` (s ispravnim tretiranjem `;` unutar stringova).
-- [ ] 8. Napisati EBNF u `docs/GRAMATIKA.md`.
+- [x] 8. Napisati EBNF u `docs/GRAMATIKA.md`.
 
 **Testovi:** svaki primjer iz §4 parsira se u očekivani AST (AST printer za usporedbu); `a OR b AND c` = `a OR (b AND c)`; `SELET * FROM t` → parse error s pozicijom; svaka značajka izvan opsega → `unsupported`.
 

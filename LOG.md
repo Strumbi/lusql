@@ -1176,3 +1176,30 @@ Ocjena rada agenata (eval-agent): **prolazi, parser-subagent 10/10 i test-agent 
 - Slijedi korak 7.8 (EBNF u `docs/GRAMATIKA.md`, uz usklađivanje zastarjelog proznog teksta na retku 42) do kraja faze.
 
 ---
+
+## 2026-12-06 — Faza 7, korak 7.8: GRAMATIKA.md (§3, §4, §16) — faza 7 kompletna
+
+**Što je napravljeno:** `docs/GRAMATIKA.md` (230 → 569 redaka) popunjen je kao prateći dokument iz §16: Uvod, Gramatika (EBNF), Prioritet operatora, Podržane naredbe (DDL/DML/SELECT), Izvan opsega, Poruke o greškama, Dijeljenje skripte (`parseScript`) i Poznata ograničenja. Uz to je izmijenjen `parseProjectionItem` u `src/sql/parser.cpp` i `src/sql/parser.h` te dodani testovi u `tests/unit/parser_test.cpp`.
+
+**Odluke:**
+1. **EBNF pokriva sve naredbe i izraze**, s produkcijama `expr`, `or_expr`, `and_expr`, `not_expr`, `predicate`, `compare_op` i `primary` te zasebnom produkcijom `join`. Napomene uz EBNF bilježe što se iz gramatike ne vidi: `USING` i `COLUMN` su obavezni; `VALUES` i desna strana `SET` su opći izrazi koje analyzer kasnije sužava; ime tipa je običan identifikator koji parser ne tumači; `;` je opcionalan, ali iza njega mora doći kraj ulaza.
+2. **Tablica „Izvan opsega" ima 38 redaka**, svaki s primjerom, doslovnim tekstom poruke i tokenom po kojem se konstrukcija prepoznaje.
+3. **Dokumentirano je pravilo „ime ili konstrukcija":** na mjestu imena rezervirana riječ daje parse grešku (`CREATE TABLE order (a INTEGER)` → `expected table name, found reserved word ORDER`), a na početku definicije stupca `unsupported` (`CREATE TABLE t (order INTEGER)` → `unsupported at line 1, column 17: ORDER BY`).
+4. **Ispravljene su zastarjele tvrdnje iz faze 6:** redak 42 o decimalnom literalu (sada oblik s pozicijom); stupac „Poruka" u tablici rezerviranih riječi, koji je prikazivao stari oblik `unsupported: X` bez pozicije, preimenovan je u „Konstrukcija u poruci"; rečenice u budućem vremenu („parser (faza 7) …") opisuju stvarno stanje; stari popis semantičkih vrsta zamijenjen je doslovnim tekstovima iz `error.cpp`.
+5. **Dvije tvrdnje su namjerno oblikovane opreznije**, jer još nisu provjerljive u kodu: da referenca na stupac u `VALUES` ne može biti razriješena i ponašanje `SELECT *` po redoslijedu deklaracije. Obje su označene „prema §4" i potvrdit će ih tek analyzer u fazi 8. Isto vrijedi za `DELETE FROM t` koji briše sve retke.
+6. **Popravljena poruka za `SELECT a, *`** (odluka korisnika). Prije je glasila `expected column name or '*', found '*'`, što si proturječi, jer je `*` dopušten samo kao jedina stavka projekcije. `parseProjectionItem` ima parametar `std::string_view expected`: prva stavka prihvaća `*` ili stupac, svaka iza zareza samo stupac. Nova poruka je `parse error at line 1, column 11: expected column name, found '*'`.
+7. **Nuspojava:** `SELECT a, FROM t` sada također daje poruku bez `or '*'`, jer je to isto mjesto u parseru; iza zareza `*` stvarno nije dopušten. Poruka za `SELECT FROM t` (prva stavka) ostala je nepromijenjena, s `or '*'`.
+
+**Testovi:** `ctest` 460 → **464**, svi prolaze. Četiri nova testa u `tests/unit/parser_test.cpp` pokrivaju novu poruku, regresiju za prvu stavku projekcije, rubne slučajeve iz dokumenta (`a IS NULL IS NULL`, `x.y.z = 1`, `a = --5`, `a = - -5`, `a BETWEEN 1 + 2 AND 3`, `DROP t`, `FROM f(1)`, `CONSTRAINT c)`) i izraze u `VALUES` i `SET`.
+
+Dokument je provjeren izvršavanjem, ne čitanjem. Budući da CLI još ne izvršava naredbe, test-agent je u scratchpadu napravio privremeni driver linkan na `liblusql_core.a` i kroz njega pustio oko 95 ulaza iz dokumenta, uspoređujući stvarni izlaz s onim što dokument tvrdi. Sve se poklopilo: svi retci tablice „Izvan opsega" s točnim stupcima, sva četiri primjera pravila „ime ili konstrukcija" (stupci 14, 20, 17, 17), svih devet primjera parse grešaka, sve stavke „Poznatih ograničenja" i sve tri granice dubine (199/200 `NOT`, 200/201 zagrada, 200/201 članova `OR`). Driver je ostao izvan repoa.
+
+Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio brojeve rezerviranih riječi (61 ukupno, 31 podržana, 30 izvan opsega) i da je izmjena parsera minimalna. Orkestrator je zasebno provjerio da `HASH`/`BTREE` nisu rezervirane riječi (nema `KwHash`/`KwBtree` u `token.h`), čime je potvrđena i tablica „Što namjerno nije rezervirano".
+
+**Otvoreno:**
+- **Stilska sitnica:** u prozi (retci 259, 302, 554, 566, 568) stoje skraćenice `unsupported: arithmetic`, `unsupported: constraints` i `unsupported: functions`, koje bi se mogle pročitati kao doslovan tekst poruke, iako kod uvijek daje oblik s pozicijom. Tablica na retku 500 razlikuje oba oblika. Svjesno ostavljeno; ujednačiti pri idućem diranju dokumenta.
+- **Neprovjereno izvršavanjem** ni od test-agenta ni od eval-agenta: leksičke tvrdnje o UTF-8 stupcima, `\r\n` i bajtu 0x00 te opis pravila dijeljenja skripte. Potječu iz faza 6 i 7 i pokrivene su testovima tih faza (`tokenizer_test.cpp`, `script_test.cpp`), ali nisu ponovno provjerene naspram teksta dokumenta.
+- **`kMaxExprDepth` je u `src/sql/parser.h`** i dokument ga navodi s tom putanjom; ako ga faza 8 premjesti u `ast.h`, treba ažurirati i dokument.
+- **Faza 7 je kompletna.** Slijedi faza 8 — Analyzer / Binder (§5).
+
+---

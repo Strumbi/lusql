@@ -436,9 +436,11 @@ ast::StmtPtr Parser::parseSelect(const Token& start) {
     if (match(K::Star)) {
         star = true;
     } else {
-        do {
-            projections.push_back(parseProjectionItem());
-        } while (match(K::Comma));
+        // `*` je dopušten samo kao jedina stavka, pa iza zareza očekujemo samo ime stupca.
+        projections.push_back(parseProjectionItem("column name or '*'"));
+        while (match(K::Comma)) {
+            projections.push_back(parseProjectionItem("column name"));
+        }
     }
     expect(K::KwFrom);
     ast::TableRef from = parseTableRef();
@@ -470,7 +472,8 @@ ast::StmtPtr Parser::parseSelect(const Token& start) {
 }
 
 // column_ref = name ["." name]; sve ostalo na mjestu projekcije je izvan opsega ili greška.
-std::unique_ptr<const ast::ColumnRef> Parser::parseProjectionItem() {
+// `expected` je opis za poruku kad stavka nije ni stupac ni prepoznata konstrukcija.
+std::unique_ptr<const ast::ColumnRef> Parser::parseProjectionItem(std::string_view expected) {
     const Token& first = peek();
     switch (first.kind) {
     case K::Identifier:
@@ -489,7 +492,7 @@ std::unique_ptr<const ast::ColumnRef> Parser::parseProjectionItem() {
     case K::KwNull:
         throw errors::unsupported("expressions in select list", first.pos);
     default:
-        fail(first, "column name or '*'");
+        fail(first, expected);
     }
 
     rejectFunctionCall();
