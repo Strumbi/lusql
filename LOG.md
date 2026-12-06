@@ -920,3 +920,32 @@ Pala su tri gatea i ovaj put nijedan nije bug u mjerenju:
 - Gate ne razlikuje odobrenu destruktivnu naredbu od neodobrene, niti zadnji build od završnog stanja. Kandidati za `/uci`.
 
 ---
+
+## 2026-12-06 — Faza 5: završna provjera i popravak jake garancije
+
+Završna provjera faze 5 (`/test-orkestrator faza 5`): tri paralelne provjere nad kontrolnom listom od 15 stavaka izvedenom iz §8 (uz relevantne stavke §7) — pokrivenost testovima, pregled koda naspram invarijanti i ocjena rada agenata po rubrikama. **Rezultat: prolazi.** Vidi unose „Faza 5, koraci 1–5" i „Faza 5, koraci 6–7"; ovdje samo ono što je novo.
+
+**Rupe u pokrivenosti (nisu bili bugovi, testova nije bilo):**
+1. Veza Catalog ↔ Storage nije bila testirana: nijedan test nije uzimao `IndexDef` iz Cataloga i s njim gradio indeks u storageu. Dodan `tests/unit/catalog_storage_index_test.cpp`, 4 testa (`CatalogStorageIndex.*`).
+2. Stabilnost RID-a uz indekse: postojeći testovi radili su nad tablicom bez indeksa. Dodana 3 testa (`IndexRidStability.*`), među njima brisanje iz sredine uz duplikate ključa i tri indeksa.
+
+**Popravak N1 — jaka garancija je stvarna, a ne best-effort:**
+- Nalaz: u `InMemoryStorage::update` oporavak od iznimke sam je alocirao. Uz dva indeksa: za prvi prođu `insert(newK)` i `remove(oldK)` (čvor starog ključa nestane iz mape), drugi baci `bad_alloc`; oporavak prvog radi `insert(oldK)`, koji mora ponovno alocirati čvor i može opet baciti. Iznimka bi izašla iz `catch`, preostali indeksi se ne bi vratili, a indeks i puni scan prestali bi vraćati iste retke (§8). Komentar je to priznavao kao „best-effort", a ugovor u `storage_engine.h` obećavao je jaku garanciju. Odluka korisnika: popraviti kod, ne ublažiti ugovor. Ovo zamjenjuje odluku 4 („best-effort") iz unosa o koracima 6–7.
+- `update` je sada dvofazan. Faza 1 (jedina koja alocira): `insert(newK, rid)` za svaki indeks kojem se ključ mijenja; pri padu se za već ubačene radi samo `remove(newK, rid)`, što ne alocira jer briše par koji je upravo ubačen. Faza 2 (ne alocira): `remove(oldK, rid)` za iste indekse. Tek onda `slot.row = std::move(newRow)`. Stari ključevi se u fazi 1 ne diraju, pa se obrisani čvor nikad ne mora ponovno graditi. Između faza je RID privremeno pod oba ključa, što je dopušteno jer se indeks dira samo kad se ključevi razlikuju. `inserted.reserve()` je prije `try`, pa ni bilježenje primijenjenih indeksa ne alocira.
+- `insert`: oporavak je u ugniježđenom `try`, pa se `slots.pop_back()` izvrši bez obzira na njegov ishod (prije je iznimka u oporavku ostavljala redak vidljiv u scanu, a izvan dijela indeksa).
+- `remove`: redoslijed je već bio ispravan (tombstone tek nakon svih brisanja iz indeksa); dodan je samo komentar.
+
+**Odluke:**
+1. `update` je dvofazan: prvo insert novih ključeva, pa remove starih. Oporavak ne može alocirati. Isti obrazac („prvo alociraj, pa briši") treba slijediti `PersistentStorage` u fazi 11.
+2. `Index::remove` **nije** `noexcept`, iako za postojeći par u praksi ne alocira i ne baca. Po ugovoru (`index.h`) legitimno baca za nepostojeći par, pa bi `noexcept` to pretvorio u `std::terminate`. Garancija je u komentaru i ugovoru, ne u tipu.
+3. Oporavak od `bad_alloc` nije izravno testiran: postojeći testovi ga ne mogu izazvati, a testna kuka za umetanje kvara u produkcijski kod svjesno je odbijena. Ispravnost počiva na konstrukciji, ne na testu.
+
+**Testovi:** `ctest` 291 → **298**, svi prolaze (+4 `CatalogStorageIndex`, +3 `IndexRidStability`). Sudac je potvrdio da `index_property_test.cpp` nije tautologija: referenca se gradi iz `scan()` i `compare()`, ne iz indeksa. Ocjena rada agenata: prolazi, 95%.
+
+**Otvoreno:**
+- Za faze 9 i 10: imena indeksa se na dvije strane ne uspoređuju jednako. `Catalog` ih uspoređuje neovisno o velikim i malim slovima (`identEquals`) i traži jedinstvenost u cijeloj bazi; `Storage` bajt po bajt i samo unutar tablice. Zato `Engine` storageu uvijek mora predati `IndexDef::name` iz Cataloga, nikad ime kako ga je napisao korisnik, inače `DROP INDEX` s drugačijim velikim i malim slovima stiže do storagea kao „unknown index".
+- `Catalog` nema `dropIndex(name)`, samo `dropIndexesOf(table)`. Za `CREATE INDEX` redoslijed treba biti: provjera u Catalogu (tablica, stupac, postoji li ime) bez upisa → `storage.createIndex` → `catalog.createIndex`, uz `storage.dropIndex` kao kompenzaciju ako zadnji korak padne. Bez prve provjere indeks bi se gradio skeniranjem cijele tablice pa tek onda bacio grešku.
+- Nepokriveno: miješani tipovi ključeva u property testu (štiti ih `checkKeyType`) te `range` s NULL ili NaN granicom (domena granica ih ne sadrži).
+- Faza 5 je kompletna; slijedi faza 6 (tokenizer).
+
+---

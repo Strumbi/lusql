@@ -4,6 +4,9 @@
 // - Storage je jedino mjesto koje mijenja retke.
 // - Sve greške su errors::internal("storage: ...") i imaju jaku garanciju: prvo provjera, tek onda
 // izmjena.
+// - InMemoryStorage jaku garanciju drži i za bad_alloc: insert/update najprije dodaju nove ključeve
+//   (alocira, uz poništenje bez alokacije), a stare brišu tek potom; Index::remove postojećeg para
+//   ne alocira i ne baca.
 #pragma once
 
 #include "catalog/schema.h"

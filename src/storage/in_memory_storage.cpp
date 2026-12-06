@@ -157,7 +157,8 @@ RID InMemoryStorage::insert(TableId id, const Row& row) {
     Slot s{false, row}; // kopija može baciti dok još ništa nije promijenjeno
     const RID rid = ridFromIndex(t.slots.size());
     t.slots.push_back(std::move(s));
-    // Best-effort rollback (npr. bad_alloc): već ažurirani indeksi se vraćaju obrnutim redom.
+    // Oporavak (npr. bad_alloc) ne alocira: remove(k, rid) briše upravo par koji je maločas ubačen.
+    // Ugniježđeni try osigurava da se pop_back izvrši bez obzira na ishod oporavka.
     std::size_t done = 0;
     try {
         for (; done < t.indexes.size(); ++done) {
@@ -165,10 +166,14 @@ RID InMemoryStorage::insert(TableId id, const Row& row) {
             e.index->insert(row[e.column], rid);
         }
     } catch (...) {
-        while (done > 0) {
-            --done;
-            IndexEntry& e = t.indexes[done];
-            e.index->remove(row[e.column], rid);
+        try {
+            while (done > 0) {
+                --done;
+                IndexEntry& e = t.indexes[done];
+                e.index->remove(row[e.column], rid);
+            }
+        } catch (...) {
+            // Ne bi se smjelo dogoditi (remove ubačenog para ne alocira); pop_back se ipak izvršava.
         }
         t.slots.pop_back();
         throw;
@@ -205,35 +210,46 @@ void InMemoryStorage::update(TableId id, RID rid, const Row& row) {
     checkRow(t.types, id, row);
     Slot& slot = t.slots[i];
     Row newRow = row; // kopija prije ikakve izmjene
-    // Redoslijed je "insert novog ključa, pa remove starog" (logički isto kao obrnuto), ali
-    // omogućuje rollback ako drugi korak padne. Rollback je best-effort (bad_alloc).
-    std::vector<std::size_t> applied;
-    applied.reserve(t.indexes.size());
+    // Dvofazni update s jakom garancijom; oporavak ne alocira po konstrukciji.
+    // Indeks se dira samo kad su ključevi različiti (inače bi RID bio dvaput pod istim ključem).
+    // Zato je između faza 1 i 2 RID privremeno pod OBA ključa, što je dopušteno.
+    auto changes = [&](const IndexEntry& e) {
+        const Value& oldK = keyAt(slot.row, e.column);
+        const Value& newK = newRow[e.column];
+        const bool oldOk = isIndexable(oldK);
+        const bool newOk = isIndexable(newK);
+        return !((!oldOk && !newOk) || (oldOk && newOk && keyEquals(oldK, newK)));
+    };
+    // Faza 1 (alocira): insert novih ključeva. Pri kvaru se samo maknu upravo ubačeni parovi
+    // (remove ubačenog para ne alocira), a stari ključevi nisu dotaknuti.
+    std::vector<std::size_t> inserted;
+    inserted.reserve(t.indexes.size());
     try {
         for (std::size_t k = 0; k < t.indexes.size(); ++k) {
             IndexEntry& e = t.indexes[k];
-            const Value& oldK = keyAt(slot.row, e.column);
-            const Value& newK = newRow[e.column];
-            const bool oldOk = isIndexable(oldK);
-            const bool newOk = isIndexable(newK);
-            if ((!oldOk && !newOk) || (oldOk && newOk && keyEquals(oldK, newK)))
+            if (!changes(e))
                 continue;
-            e.index->insert(newK, rid);
-            try {
-                e.index->remove(oldK, rid);
-            } catch (...) {
-                e.index->remove(newK, rid);
-                throw;
-            }
-            applied.push_back(k);
+            const Value& newK = newRow[e.column];
+            if (isIndexable(newK))
+                e.index->insert(newK, rid);
+            inserted.push_back(k);
         }
     } catch (...) {
-        for (std::size_t j = applied.size(); j > 0; --j) {
-            IndexEntry& e = t.indexes[applied[j - 1]];
-            e.index->remove(newRow[e.column], rid);
-            e.index->insert(keyAt(slot.row, e.column), rid);
+        for (std::size_t j = inserted.size(); j > 0; --j) {
+            IndexEntry& e = t.indexes[inserted[j - 1]];
+            const Value& newK = newRow[e.column];
+            if (isIndexable(newK))
+                e.index->remove(newK, rid);
         }
         throw;
+    }
+    // Faza 2 (ne alocira): remove starih ključeva. Par (oldK, rid) postoji jer su indeksi
+    // sinkronizirani sa slotom, pa remove ne baca.
+    for (std::size_t k : inserted) {
+        IndexEntry& e = t.indexes[k];
+        const Value& oldK = keyAt(slot.row, e.column);
+        if (isIndexable(oldK))
+            e.index->remove(oldK, rid);
     }
     slot.row = std::move(newRow);
 }
@@ -250,6 +266,8 @@ void InMemoryStorage::remove(TableId id, RID rid) {
         throw errors::internal("storage: rid " + ridText(rid) + " is deleted in table " +
                                std::to_string(id));
     }
+    // Index::remove za postojeći par ne alocira i ne baca (indeksi su sinkronizirani sa slotom),
+    // pa ovdje nema djelomične izmjene; tombstone se postavlja tek nakon svih remove-ova.
     for (IndexEntry& e : t.indexes)
         e.index->remove(keyAt(slot.row, e.column), rid);
     slot.deleted = true;
