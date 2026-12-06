@@ -76,6 +76,9 @@ add_library(lusql_core STATIC
   src/index/value_key.cpp
   src/index/hash_index.cpp
   src/index/btree_index.cpp
+  src/sql/token.cpp
+  src/sql/keywords.cpp
+  src/sql/tokenizer.cpp
 )
 add_library(lusql::core ALIAS lusql_core)
 target_include_directories(lusql_core
