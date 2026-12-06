@@ -38,6 +38,10 @@ bool comparable(Type l, Type r) noexcept {
     return l == r;
 }
 
+bool assignable(Type column, Type value) noexcept {
+    return column == value || (column == Type::Double && value == Type::Integer);
+}
+
 Tri compare(const Value& l, CmpOp op, const Value& r) {
     if (isNull(l) || isNull(r)) {
         return Tri::Unknown;

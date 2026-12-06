@@ -24,6 +24,11 @@ Tri compare(const Value& l, CmpOp op, const Value& r);
 // (INTEGER i DOUBLE se ne uspoređuju). Isto pravilo koristi analyzer (faza 8).
 bool comparable(Type l, Type r) noexcept;
 
+// Smije li se vrijednost tipa `value` upisati u stupac tipa `column` (INSERT VALUES, UPDATE SET).
+// Istinito za jednake tipove i za INTEGER u DOUBLE stupac (pretvorbu radi executor, LOG D4).
+// NULL je dopušten svugdje; to provjerava pozivatelj (NULL nema tip).
+bool assignable(Type column, Type value) noexcept;
+
 // "=", "<>", "<", "<=", ">", ">=".
 std::string_view cmpOpSymbol(CmpOp op) noexcept;
 

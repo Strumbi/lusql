@@ -82,6 +82,9 @@ add_library(lusql_core STATIC
   src/sql/ast_printer.cpp
   src/sql/parser.cpp
   src/sql/script.cpp
+  src/analyzer/scope.cpp
+  src/analyzer/binder.cpp
+  src/analyzer/bound_printer.cpp
 )
 add_library(lusql::core ALIAS lusql_core)
 target_include_directories(lusql_core

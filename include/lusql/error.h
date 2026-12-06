@@ -30,13 +30,14 @@ enum class ErrorKind : std::uint8_t {
     TypeMismatch,
     ValueCount,
     IndexExists,
+    DuplicateAlias,
     Corrupt,
     Internal,
 };
 
 // Strojno ime vrste: "parse", "unsupported", "unknown_table", "unknown_column",
 // "ambiguous_column", "table_exists", "duplicate_column", "unknown_type",
-// "type_mismatch", "value_count", "index_exists", "corrupt", "internal".
+// "type_mismatch", "value_count", "index_exists", "duplicate_alias", "corrupt", "internal".
 std::string_view errorKindName(ErrorKind k) noexcept;
 
 // Bazna iznimka enginea. what() je gotova poruka bez prefiksa "error: "
@@ -95,6 +96,8 @@ SemanticError duplicateColumn(std::string_view name);
 SemanticError unknownType(std::string_view name); // izvorni oblik kako je napisan
 SemanticError typeMismatch(std::string_view detail);
 SemanticError indexExists(std::string_view name);
+// "duplicate table alias: x"; dvije tablice u FROM/JOIN s istim kvalifikatorom (alias ili ime).
+SemanticError duplicateAlias(std::string_view name);
 SemanticError valueCount(std::size_t expected, std::size_t got);
 CorruptError corrupt(std::string_view detail);
 InternalError internal(std::string_view detail);

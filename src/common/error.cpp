@@ -53,6 +53,8 @@ std::string_view errorKindName(ErrorKind k) noexcept {
         return "value_count";
     case ErrorKind::IndexExists:
         return "index_exists";
+    case ErrorKind::DuplicateAlias:
+        return "duplicate_alias";
     case ErrorKind::Corrupt:
         return "corrupt";
     case ErrorKind::Internal:
@@ -115,6 +117,10 @@ SemanticError typeMismatch(std::string_view detail) {
 
 SemanticError indexExists(std::string_view name) {
     return SemanticError(ErrorKind::IndexExists, withPrefix("index already exists: ", name));
+}
+
+SemanticError duplicateAlias(std::string_view name) {
+    return SemanticError(ErrorKind::DuplicateAlias, withPrefix("duplicate table alias: ", name));
 }
 
 SemanticError valueCount(std::size_t expected, std::size_t got) {
