@@ -90,7 +90,15 @@ BASH_WRITE_RES = (
     re.compile(r"\btee\s+(?:-a\s+)?(['\"]?)([^\s'\"|;&]+)\1"),
     re.compile(r"\bsed\b[^|;&\n]*?\s-i\b[^|;&\n]*?\s(['\"]?)([^\s'\"|;&]+)\1\s*(?:[|;&\n]|$)"),
     re.compile(r"\b(?:cp|mv|install)\s+(?:-\S+\s+)*\S+\s+(['\"]?)([^\s'\"|;&]+)\1"),
-    re.compile(r"\b(?:rm|touch|mkdir)\s+(?:-\S+\s+)*(['\"]?)([^\s'\"|;&]+)\1"),
+    re.compile(r"\b(?:rm|mkdir)\s+(?:-\S+\s+)*(['\"]?)([^\s'\"|;&]+)\1"),
+)
+
+# `touch` mijenja samo mtime, ne sadržaj. Dok je bio u BASH_WRITE_RES, test-agent koji je
+# `touch`-om iznudio ponovno prevođenje padao je na gateovima "područje" i "ne dira src/",
+# iako datoteka nije promijenjena (izmjereno na run ac2977749ca743760, korak 7.1).
+# Bilježi se odvojeno: zapis ostaje potpun, a gateovi gledaju samo files_written.
+BASH_MTIME_RES = (
+    re.compile(r"\btouch\s+(?:-\S+\s+)*(['\"]?)([^\s'\"|;&]+)\1"),
 )
 
 
@@ -102,8 +110,8 @@ def compact_cmd(cmd):
     return HEREDOC_RE.sub(lambda m: f"<<{m.group(2)} …{m.group(2)}", cmd or "")
 
 
-def bash_write_targets(cmd):
-    """Putanje u koje naredba piše.
+def bash_targets(cmd, regexes):
+    """Putanje koje naredba dira, prema zadanom skupu regexa.
 
     Relativna putanja se razrješava naspram uvodnog `cd`, jer agenti naredbu gotovo
     uvijek počinju s `cd "<repo>" && ...`. Bez toga je `cd tests && cat > unit/x.cpp`
@@ -118,7 +126,7 @@ def bash_write_targets(cmd):
         if base and any(ch in base for ch in "$`*?"):
             base = None
     out = []
-    for rx in BASH_WRITE_RES:
+    for rx in regexes:
         for m in rx.finditer(cmd):
             p = m.group(2)
             if not p or p.startswith("-"):
@@ -127,11 +135,24 @@ def bash_write_targets(cmd):
             # globovi, te ulomci koda pokupljeni iz tijela skripte (`>` unutar python stringa).
             if any(ch in p for ch in "$`*?#\\") or p in ("/", "."):
                 continue
+            # Uređaji nisu datoteke repoa: `2>/dev/null` je preusmjeravanje, ne pisanje.
+            if p.startswith("/dev/"):
+                continue
             if not os.path.isabs(p) and base:
                 p = os.path.normpath(os.path.join(base, p))
             if p not in out:
                 out.append(p)
     return out
+
+
+def bash_write_targets(cmd):
+    """Putanje u koje naredba piše (sadržaj)."""
+    return bash_targets(cmd, BASH_WRITE_RES)
+
+
+def bash_mtime_targets(cmd):
+    """Putanje kojima naredba mijenja samo mtime (`touch`). Gate ih ne ocjenjuje."""
+    return bash_targets(cmd, BASH_MTIME_RES)
 
 
 def walk_blocks(obj, out):
@@ -173,7 +194,7 @@ def scan_transcript(path):
     """Mjerenja iz transkripta subagenta — ono što je agent STVARNO radio,
     za razliku od onoga što tvrdi u izvještaju."""
     m = {"tools": {}, "files_written": [], "files_read": [], "files_shell_written": [],
-         "bash_cmds": [], "tests_run": False,
+         "files_mtime": [], "bash_cmds": [], "tests_run": False,
          "test_counts": None, "build_ok": None, "permission_denied": 0,
          "tokens_in": None, "tokens_out": None, "last_text": None, "handback": None,
          "transcript_bytes": None, "transcript_truncated": None}
@@ -228,7 +249,7 @@ def scan_transcript(path):
 
     # `shell` je podskup `written`: iste putanje, ali zapisane naredbom umjesto alatom.
     # Gate "područje" gleda sve zapise, a gate "pisanje alatima" samo ovaj podskup.
-    written, read, shell, cmds = [], [], [], []
+    written, read, shell, cmds, mtime = [], [], [], [], []
     for u in uses:
         name = u.get("name") or "?"
         m["tools"][name] = m["tools"].get(name, 0) + 1
@@ -253,6 +274,9 @@ def scan_transcript(path):
                         written.append(p)
                     if p not in shell:
                         shell.append(p)
+                for p in bash_mtime_targets(cmd):
+                    if p not in mtime:
+                        mtime.append(p)
             out = results.get(u.get("id"), "")
             if TEST_CMD_RE.search(cmd):
                 m["tests_run"] = True
@@ -274,6 +298,7 @@ def scan_transcript(path):
     m["files_written"] = written[:MAX_FILES]
     m["files_read"] = read[:MAX_FILES]
     m["files_shell_written"] = shell[:MAX_FILES]
+    m["files_mtime"] = mtime[:MAX_FILES]
     m["bash_cmds"] = cmds[:MAX_CMDS]
     return m
 
