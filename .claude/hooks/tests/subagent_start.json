@@ -1,0 +1,1 @@
+{"hook_event_name": "SubagentStart", "session_id": "FIXTURE-TEST", "agent_id": "ag-001", "agent_type": "storage-agent", "cwd": ".", "tool_input": {"subagent_type": "storage-agent"}}

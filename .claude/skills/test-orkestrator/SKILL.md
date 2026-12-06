@@ -17,7 +17,7 @@ Argument: `$ARGUMENTS` (faza, korak `N.M` ili `sve`).
    sljedivosti odredi § u `docs/lusql-zahtjevi.md`. Napravi **kontrolnu listu zahtjeva**: svaki konkretan,
    provjerljiv zahtjev je jedna stavka (npr. "§7 scan preskače tombstoneove", "§14 age <> 30 → Cy").
 
-2. **Paralelno delegiraj** (jedna poruka, dva Agent poziva):
+2. **Paralelno delegiraj** (jedna poruka, tri Agent poziva):
    - **test-agent:** daj mu kontrolnu listu. Za svaku stavku treba pronaći postojeći test ili napisati
      nedostajući (samo u `tests/`, `bench/`), zatim izgraditi projekt i pokrenuti cijeli suite i golden testove.
      Vraća tablicu: stavka → test → PASS/FAIL/NEMA TESTA.
@@ -25,6 +25,10 @@ Argument: `$ARGUMENTS` (faza, korak `N.M` ili `sve`).
      s fokusom na invarijante (trostruka logika, stabilni RID-ovi, validate-then-apply, sinkronizacija
      indeksa, granice buffer poola, nema logike u UI-ju). Ne smije mijenjati datoteke. Vraća sumnje
      s datotekom i linijom.
+   - **eval-agent:** ocjena rada agenata na tom opsegu po rubrikama iz `.claude/evals/rubrike.md`.
+     Prije poziva pokreni `python3 .claude/tools/eval_report.py --sve` i proslijedi mu nalaze, da ne
+     ponavlja determinističke provjere. Posebno ga zanima je li `OK` od test-agenta potkrijepljen
+     dokazima i jesu li novi testovi tautološki. Ne šalji mu transkripte.
 
 3. **Unakrsna provjera.** Za svaku sumnju engine-agenta koju nijedan test ne pokriva, delegiraj test-agentu
    ciljani test koji je potvrđuje ili opovrgava. Najviše 2 kruga.
@@ -41,6 +45,7 @@ Argument: `$ARGUMENTS` (faza, korak `N.M` ili `sve`).
    Ako je test-agent dodao nove testove, napomeni da ih treba commitati (commit-agent, uz odobrenje korisnika).
 
 ## Pravila
-- Rezultat "PROLAZI" smiješ dati samo ako su sve stavke PASS i nema nepokrivenih stavki.
+- Rezultat "PROLAZI" smiješ dati samo ako su sve stavke PASS, nema nepokrivenih stavki i nijedan
+  deterministički gate iz `eval_report.py` nije pao.
 - Prenosi stvarne rezultate. Ne ublažavaj FAIL-ove i ne izmišljaj PASS-ove.
 - Prompti subagentima su samodostatni, jer oni ne vide ovaj razgovor.

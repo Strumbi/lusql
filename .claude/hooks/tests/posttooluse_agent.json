@@ -1,0 +1,1 @@
+{"hook_event_name": "PostToolUse", "session_id": "FIXTURE-TEST", "cwd": ".", "tool_name": "Agent", "tool_input": {"subagent_type": "storage-agent", "prompt": "Implementiraj HashIndex prema planu engine-agenta. Drži se §8: NULL se ne upisuje u indeks."}, "tool_response": {"agentId": "ag-001"}}

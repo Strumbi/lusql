@@ -1,0 +1,1 @@
+{"hook_event_name": "PreToolUse", "session_id": "FIXTURE-TEST", "cwd": ".", "tool_name": "Agent", "tool_input": {"subagent_type": "test-agent", "prompt": "Provjeri da li se projekt kompajlira."}}

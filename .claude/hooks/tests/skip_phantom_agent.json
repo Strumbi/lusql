@@ -1,0 +1,1 @@
+{"hook_event_name": "SubagentStop", "session_id": "FIXTURE-TEST", "agent_id": "ag-phantom", "agent_type": "", "cwd": ".", "agent_transcript_path": "/nepostojeci/put/agent-xyz.jsonl"}

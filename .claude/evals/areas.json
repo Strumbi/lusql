@@ -1,0 +1,36 @@
+{
+  "_opis": "Područja pisanja po agentu, izvedena iz 'Tvoje područje' u .claude/agents/*.md i iz strukture repozitorija u PLAN.md. Koristi ih .claude/tools/eval_report.py za gate 'područje'. Čitanje nije ograničeno — ograničeno je samo pisanje. Prazna lista znači da agent ne smije pisati nijednu datoteku (commit-agent radi samo git operacije).",
+  "engine-agent": [
+    "src/common/",
+    "src/analyzer/",
+    "src/planner/",
+    "src/executor/",
+    "src/engine/",
+    "include/lusql/",
+    "CMakeLists.txt"
+  ],
+  "parser-subagent": [
+    "src/sql/",
+    "docs/GRAMATIKA.md"
+  ],
+  "storage-agent": [
+    "src/catalog/",
+    "src/storage/",
+    "src/index/"
+  ],
+  "ui-agent": [
+    "src/cli/",
+    "src/ui/"
+  ],
+  "test-agent": [
+    "tests/",
+    "bench/"
+  ],
+  "docs-agent": [
+    "LOG.md",
+    "README.md",
+    "docs/",
+    "demo/"
+  ],
+  "commit-agent": []
+}
