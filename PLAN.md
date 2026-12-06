@@ -180,8 +180,8 @@ lusql/
    - `BoundColumn { tableSlot, columnIndex, type }` — imena se pretvaraju u pozicije **jednom**.
    - `BoundExpr` s pridruženim tipom rezultata (Boolean za predikate).
 - [x] 2. Razrješavanje imena: tablica postoji, alias jedinstven, stupac postoji; nekvalificirani stupac u više tablica → `ambiguous column: x`.
-- [ ] 3. Provjera tipova odozdo prema gore: usporedba samo kompatibilnih tipova (`INTEGER > TEXT` → greška tipa), `WHERE` mora biti Boolean, `SET col = expr` mora odgovarati tipu stupca, `NULL` literal je kompatibilan sa svime.
-- [ ] 4. `INSERT`: broj vrijednosti == broj (navedenih) stupaca, tipovi odgovaraju, nepoznati stupci u listi, duplikati u listi stupaca; nenavedeni stupci → NULL.
+- [x] 3. Provjera tipova odozdo prema gore: usporedba samo kompatibilnih tipova (`INTEGER > TEXT` → greška tipa), `WHERE` mora biti Boolean, `SET col = expr` mora odgovarati tipu stupca, `NULL` literal je kompatibilan sa svime.
+- [x] 4. `INSERT`: broj vrijednosti == broj (navedenih) stupaca, tipovi odgovaraju, nepoznati stupci u listi, duplikati u listi stupaca; nenavedeni stupci → NULL.
 - [ ] 5. DDL validacije (tablica postoji/ne postoji, dupli stupac, nepoznat tip, indeks na nepostojećem stupcu).
 - [ ] 6. Binding se radi **pri svakom `execute()`** (nema keša planova → nema problema s DDL-om; zapisati u LOG).
 - [ ] 7. Garancija: sve greške se otkrivaju prije nego executor dotakne ijedan red.

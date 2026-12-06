@@ -150,12 +150,17 @@ TEST_F(BinderSelect, OnAcceptsNonEquality) {
 }
 
 TEST_F(BinderSelect, NotImplementedStatementsAreInternalErrors) {
-    // Dokumentira granicu komada K1; ažurirati kad stignu K2/K3.
-    try {
-        bind("INSERT INTO users VALUES (1, 'a', 2, 3)");
-        ADD_FAILURE();
-    } catch (const LusqlError& e) {
-        EXPECT_EQ(e.kind(), ErrorKind::Internal);
+    // Dokumentira granicu komada K2 (samo DDL); ukloniti kad stigne K3.
+    const char* ddl[] = {"CREATE TABLE z (a INTEGER)", "DROP TABLE users",
+                         "ALTER TABLE users ADD COLUMN z INTEGER",
+                         "CREATE INDEX ix ON users (age) USING HASH"};
+    for (const char* sql : ddl) {
+        try {
+            bind(sql);
+            ADD_FAILURE() << sql;
+        } catch (const LusqlError& e) {
+            EXPECT_EQ(e.kind(), ErrorKind::Internal) << sql;
+        }
     }
 }
 

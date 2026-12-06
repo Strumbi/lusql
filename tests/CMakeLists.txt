@@ -13,6 +13,7 @@ FetchContent_MakeAvailable(googletest)
 add_executable(lusql_tests
   unit/analyzer_scope_test.cpp
   unit/ast_test.cpp
+  unit/binder_dml_test.cpp
   unit/binder_select_test.cpp
   unit/binder_types_test.cpp
   unit/catalog_serialize_test.cpp

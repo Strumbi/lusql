@@ -52,6 +52,19 @@ void requireLogicalOperand(const bound::BoundExpr& e, std::string_view op) {
     }
 }
 
+// INSERT VALUES i UPDATE SET: netipizirani NULL ide svugdje, inače assignable(stupac, izraz).
+void requireAssignable(const ColumnDef& column, const bound::BoundExpr& e) {
+    if (e.type() && !assignable(column.type, *e.type())) {
+        std::string detail = "cannot assign ";
+        detail += typeName(*e.type());
+        detail += " to ";
+        detail += typeName(column.type);
+        detail += " column ";
+        detail += column.name;
+        throw errors::typeMismatch(detail);
+    }
+}
+
 std::string writtenName(const ast::ColumnRef& c) {
     if (!c.qualifier) {
         return c.name;
@@ -185,12 +198,14 @@ bound::BoundStmtPtr Binder::bind(const ast::Statement& stmt) const {
         return bindSelect(stmt.as<ast::Select>());
     case ast::StmtKind::Delete:
         return bindDelete(stmt.as<ast::Delete>());
+    case ast::StmtKind::Insert:
+        return bindInsert(stmt.as<ast::Insert>());
+    case ast::StmtKind::Update:
+        return bindUpdate(stmt.as<ast::Update>());
     case ast::StmtKind::CreateTable:
     case ast::StmtKind::DropTable:
     case ast::StmtKind::AlterAddColumn:
-    case ast::StmtKind::CreateIndex:
-    case ast::StmtKind::Insert:
-    case ast::StmtKind::Update: {
+    case ast::StmtKind::CreateIndex: {
         std::string detail = "binder: ";
         detail += stmtKindName(stmt.kind());
         detail += " not implemented";
@@ -249,6 +264,98 @@ bound::BoundStmtPtr Binder::bindSelect(const ast::Select& s) const {
 
     return std::make_unique<bound::BoundSelect>(scope.release(), std::move(ons), std::move(where),
                                                 std::move(output));
+}
+
+bound::BoundStmtPtr Binder::bindInsert(const ast::Insert& ins) const {
+    // 1. Tablica.
+    TableSchema schema = snapshot(ins.table);
+    const std::size_t width = schema.columns.size();
+
+    // 2. Ciljni stupci: lista slijeva nadesno (nepoznat, pa ponovljen) ili svi redom.
+    std::vector<std::size_t> targets;
+    if (ins.columns) {
+        std::vector<bool> seen(width, false);
+        targets.reserve(ins.columns->size());
+        for (const std::string& name : *ins.columns) {
+            const auto idx = schema.columnIndex(name);
+            if (!idx) {
+                throw errors::noSuchColumn(name);
+            }
+            if (seen[*idx]) {
+                throw errors::duplicateColumn(name);
+            }
+            seen[*idx] = true;
+            targets.push_back(*idx);
+        }
+    } else {
+        targets.reserve(width);
+        for (std::size_t i = 0; i < width; ++i) {
+            targets.push_back(i);
+        }
+    }
+
+    // 3. Retci redom: broj vrijednosti, pa izrazi slijeva nadesno u praznom opsegu
+    //    (referenca na stupac ne može biti razriješena) i provjera dodjele.
+    // 4. Nenavedeni stupci dobivaju NULL; svaki red ima punu širinu, redoslijedom deklaracije.
+    const Scope empty;
+    std::vector<std::vector<BoundExprPtr>> rows;
+    rows.reserve(ins.rows.size());
+    for (const std::vector<ast::ExprPtr>& row : ins.rows) {
+        if (row.size() != targets.size()) {
+            throw errors::valueCount(targets.size(), row.size());
+        }
+        std::vector<BoundExprPtr> full(width);
+        for (std::size_t i = 0; i < row.size(); ++i) {
+            BoundExprPtr e = bindExpr(*row[i], empty, 0);
+            requireAssignable(schema.columns[targets[i]], *e);
+            full[targets[i]] = std::move(e);
+        }
+        for (BoundExprPtr& e : full) {
+            if (!e) {
+                e = std::make_unique<bound::BoundLiteral>(Value(kNull));
+            }
+        }
+        rows.push_back(std::move(full));
+    }
+
+    return std::make_unique<bound::BoundInsert>(std::move(schema), std::move(rows));
+}
+
+bound::BoundStmtPtr Binder::bindUpdate(const ast::Update& u) const {
+    // 1. Tablica (slot 0).
+    Scope scope;
+    scope.addTable(snapshot(u.table), u.table);
+    const TableSchema& schema = scope.table(0).schema;
+
+    // 2. Dodjele slijeva nadesno: stupac postoji, nije već dodijeljen, desna strana u opsegu
+    //    tablice, pa provjera dodjele. Greška tipa ovdje pada prije vezanja WHERE-a.
+    std::vector<bool> assigned(schema.columns.size(), false);
+    std::vector<bound::BoundAssignment> assignments;
+    assignments.reserve(u.assignments.size());
+    for (const ast::Assignment& a : u.assignments) {
+        const auto idx = schema.columnIndex(a.column);
+        if (!idx) {
+            throw errors::noSuchColumn(a.column);
+        }
+        if (assigned[*idx]) {
+            throw errors::duplicateColumn(a.column);
+        }
+        assigned[*idx] = true;
+        BoundExprPtr value = bindExpr(*a.value, scope, 1);
+        requireAssignable(schema.columns[*idx], *value);
+        assignments.push_back(bound::BoundAssignment{*idx, std::move(value)});
+    }
+
+    // 3. WHERE.
+    BoundExprPtr where;
+    if (u.where) {
+        where = bindExpr(*u.where, scope, 1);
+        requireBoolean(*where, "WHERE");
+    }
+
+    std::vector<bound::BoundTableRef> tables = scope.release();
+    return std::make_unique<bound::BoundUpdate>(std::move(tables.front().schema),
+                                                std::move(assignments), std::move(where));
 }
 
 bound::BoundStmtPtr Binder::bindDelete(const ast::Delete& d) const {

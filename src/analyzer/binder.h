@@ -9,17 +9,19 @@
 // - Prva greška pobjeđuje. Redoslijed je deterministički: unutar izraza post-order, lijevo pa
 //   desno (ime se razrješava prije provjere tipa čvora). SELECT: tablice redom (postojanje,
 //   zatim jedinstvenost kvalifikatora), projekcije, ON uvjeti redom, WHERE. DELETE: tablica, WHERE.
+//   INSERT: tablica; lista stupaca slijeva nadesno (nepoznat, pa ponovljen); zatim svaki red
+//   redom: broj vrijednosti, pa izrazi slijeva nadesno (prazan opseg) i provjera dodjele.
+//   UPDATE: tablica; dodjele slijeva nadesno (stupac, ponovljen, desna strana, dodjela); WHERE.
 //
 // Pravila tipova (jedan izvor: comparable() i assignable() iz common/compare.h):
 // - netipizirani NULL literal prolazi svaku provjeru;
-// - usporedba: tipovi moraju biti comparable          -> "type mismatch: INTEGER > TEXT"
-// - AND/OR/NOT: operand BOOLEAN                       -> "type mismatch: AND operand must be
-// BOOLEAN, got INTEGER"
-// - BETWEEN: svi tipizirani operandi međusobno comparable
-//                                                     -> "type mismatch: INTEGER BETWEEN INTEGER
-//                                                     AND TEXT"
-// - WHERE / ON: BOOLEAN                               -> "type mismatch: WHERE must be BOOLEAN, got
-// INTEGER"
+// - usporedba: tipovi moraju biti comparable, npr. "type mismatch: INTEGER > TEXT";
+// - AND/OR/NOT: operand BOOLEAN, npr. "type mismatch: AND operand must be BOOLEAN, got INTEGER";
+// - BETWEEN: svi tipizirani operandi međusobno comparable,
+//   npr. "type mismatch: INTEGER BETWEEN INTEGER AND TEXT";
+// - WHERE / ON: BOOLEAN, npr. "type mismatch: WHERE must be BOOLEAN, got INTEGER";
+// - INSERT VALUES / UPDATE SET: assignable(stupac, izraz),
+//   npr. "type mismatch: cannot assign TEXT to INTEGER column age" (ime stupca iz sheme);
 // - IS [NOT] NULL: bilo koji tip.
 
 #include <cstddef>
@@ -49,6 +51,8 @@ class Binder {
   private:
     bound::BoundStmtPtr bindSelect(const ast::Select& s) const;
     bound::BoundStmtPtr bindDelete(const ast::Delete& d) const;
+    bound::BoundStmtPtr bindInsert(const ast::Insert& ins) const;
+    bound::BoundStmtPtr bindUpdate(const ast::Update& u) const;
 
     // Snimka sheme ili noSuchTable(name kako je napisano).
     TableSchema snapshot(std::string_view name) const;
