@@ -60,6 +60,15 @@ i ponovi (c). Najviše **3 kruga**; nakon toga stani i pitaj korisnika uz sažet
 
 **e) Dokumentacija.** Delegiraj **docs-agentu** unos u `LOG.md` s odlukama iz izvještaja agenata.
 
+**e2) Ocjena koraka.** Pokreni `python3 .claude/tools/eval_report.py` i pogledaj je li koji gate pao.
+Zatim delegiraj **eval-agentu** ocjenu koraka — **jednom po koraku, ne nakon svakog subagenta**, zbog troška.
+U promptu mu daj: opis koraka, `git diff --stat`, izvještaje agenata koji su radili na koraku i nalaze
+`eval_report.py`-a. **Ne šalji mu transkripte.**
+
+Pali gate znači **NIJE PRIHVAĆENO** bez obzira na ocjenu: nalaz pošalji odgovornom agentu i ponovi (c).
+Ako eval-agent vrati `prolazi: false`, prenesi nalaze korisniku i pitaj nastavljaš li — ti ne popravljaš sam.
+Ocjenu hook automatski sprema u zapise, pa je ne trebaš nigdje upisivati.
+
 **f) Označi korak.** Tek kad su svi testovi zeleni, u `PLAN.md` promijeni `- [ ]` u `- [x]` za taj korak (Edit).
 Hook `plan_progress.py` tada vraća kontekst `HOOK [korak gotov]`, a ti **odmah** delegiraš commit-agentu
 staging i commit (proslijedi mu fazu, korak, naslov i popis promjena). Korisnik odobrava poruku.
@@ -73,6 +82,12 @@ Kad hook javi `HOOK [faza gotova]`:
 5. Ako je PR u redu: delegiraj commit-agentu merge (`gh pr merge --merge`) i lokalno usklađivanje (`git switch main`, `git pull`, `git branch -d <grana>`), tj. zadatak 4. Ako nije: prijavi korisniku i ne mergeaj.
 6. Nakon toga test-agent provjerava da je lokalni `main` jednak `origin/main`, da stara grana ne postoji lokalno i da build i testovi prolaze na `main`.
 7. Javi korisniku: PR #, merge commit i da je faza zatvorena.
+8. **Podsjetnik na učenje.** Pokreni `python3 .claude/tools/eval_report.py --sve` i javi koliko je poziva
+   subagenata zabilježeno i je li koji gate pao. Zatim podsjeti korisnika da je sada pravo vrijeme za `/uci`:
+   radno stablo je nakon mergea čisto, što je preduvjet tog skilla.
+   **Ne pokrećeš `/uci` sam.** Lekcije trajno mijenjaju ponašanje agenata i svaku odobrava korisnik.
+   Ako nema dovoljno zapisa (prag je 3 pojave istog obrasca u 2 različita koraka), reci i to — uredan je
+   ishod da nakon faze nema nijednog kandidata.
 
 ## Pravila
 - Nikad ne preskači testove i ne označavaj korak bez zelenih testova.

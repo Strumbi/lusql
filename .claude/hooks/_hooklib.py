@@ -78,7 +78,12 @@ def append_event(project, record):
 
     Direktorij je gitignoriran (.claude/state/), pa zapisi nikad ne ulaze u commit.
     Upis je pod flockom jer orkestratori pokreću više subagenata odjednom.
+
+    Zapisi iz fixtura se nikad ne upisuju: fixture su jednom pokrenute bez `--selftest`
+    i zagadile stvarni dnevnik izmišljenim runovima, pa ih `session_id` sada izdvaja.
     """
+    if str(record.get("session_id") or "").startswith("FIXTURE"):
+        return None
     try:
         d = evals_dir(project)
         os.makedirs(d, exist_ok=True)

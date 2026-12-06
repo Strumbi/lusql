@@ -63,11 +63,15 @@ def spoji(zapisi):
     """Zapise istog subagenta spaja u jedan run. Segment je razmak između dva
     "korak označen gotovim" događaja — po njemu se broje krugovi, jer `plan_step`
     pogađa korak, a granice koraka su jedino što je pouzdano."""
-    runovi, red = {}, []
+    runovi, red, ocjene = {}, [], []
     segment = 0
     for r in zapisi:
         if r.get("event") == "step_checked":
             segment += 1
+            continue
+        if r.get("event") == "score":
+            # Ocjena suca nije run: nema je smisla provlačiti kroz gateove.
+            ocjene.append(r)
             continue
         aid = r.get("agent_id")
         if not aid:
@@ -94,7 +98,7 @@ def spoji(zapisi):
                       "bash_cmds", "tools"):
                 if r.get(k) is not None:
                     run[k] = r[k]
-    return [runovi[a] for a in red]
+    return [runovi[a] for a in red], ocjene
 
 
 def rel(path, project):
@@ -174,7 +178,7 @@ def hms(s):
     return f"{s}s" if s < 60 else f"{s // 60}m{s % 60:02d}s"
 
 
-def ispis(runovi, project, podrucja):
+def ispis(runovi, ocjene, project, podrucja):
     palo_ukupno = 0
     print(f"\nEval izvještaj — {len(runovi)} poziva subagenata")
     print("=" * 78)
@@ -227,6 +231,16 @@ def ispis(runovi, project, podrucja):
         for (seg, at), n in sorted(ponovljeni.items()):
             print(f"    segment {seg}: {at} × {n}")
 
+    if ocjene:
+        print("\n  OCJENE SUCA (eval-agent)")
+        for z in ocjene:
+            o = z.get("ocjena") or {}
+            print(f"    korak {o.get('korak','?'):<6} {o.get('agent','?'):<16} "
+                  f"{o.get('postotak','?')}%  "
+                  f"{'PROLAZI' if o.get('prolazi') else 'NE PROLAZI'}")
+            for n in (o.get("nalazi") or [])[:3]:
+                print(f"        - {n}")
+
     print(f"\n  Ukupno palih gateova: {palo_ukupno}")
     if palo_ukupno == 0:
         print("  Svi gateovi prolaze.")
@@ -258,7 +272,7 @@ def main():
         podrucja = {}
 
     zapisi = ucitaj(project, grana, a.agent, a.od)
-    runovi = spoji(zapisi)
+    runovi, ocjene = spoji(zapisi)
     if not runovi:
         print("Nema zapisa. Hook .claude/hooks/eval_capture.py bilježi tek od svog uvođenja; "
               "pokreni neki korak preko /orkestrator pa probaj opet.")
@@ -271,7 +285,7 @@ def main():
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return 1 if any(g["status"] is False for r in out for g in r["gateovi"]) else 0
 
-    return 1 if ispis(runovi, project, podrucja) else 0
+    return 1 if ispis(runovi, ocjene, project, podrucja) else 0
 
 
 if __name__ == "__main__":

@@ -90,6 +90,14 @@ Pravila koja se ne krše:
 - Hook je glup snimač: vadi činjenice, ne računa metrike i ne ocjenjuje.
 - Zajedničke funkcije hookova su u `.claude/hooks/_hooklib.py`.
 
+Ocjenu kvalitete (samo ono što gate ne vidi) radi `eval-agent` po rubrikama iz `.claude/evals/rubrike.md`,
+jednom po koraku. Rubrike **ne idu u promptove agenata**. Lekcije iz ponovljenih propusta destilira
+`learn-agent` kroz skill `/uci`, na kraju faze i na čistom stablu; korisnik odobrava svaku lekciju,
+a upisuju se u `.claude/agent-memory/<agent>/MEMORY.md` (polje `memory: project`, aktivira se tek u
+sljedećoj sesiji). **Subagenti nikad ne pišu u vlastitu memoriju.**
+
+Cjelovit opis sustava i njegovih ograničenja je u `docs/AGENTI.md`.
+
 Samotest (ispisuje izračunati zapis na stderr, ne upisuje ništa; pokreće se iz korijena repoa):
 
 ```bash

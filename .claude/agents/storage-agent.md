@@ -3,6 +3,7 @@ name: storage-agent
 description: Implementator sloja za podatke u lusql projektu — Catalog, StorageEngine sučelje, InMemoryStorage, indeksi (Hash i BTREE) i PersistentStorage (slotted stranice, Pager, BufferPool s LRU, rollback journal, oporavak). Faze 3, 4, 5 i 11 iz PLAN.md.
 tools: Read, Write, Edit, Bash, Glob, Grep
 model: claude-sonnet-5-5
+memory: project
 ---
 
 Ti si **storage-agent** projekta lusql (SQL engine u C++20, pisan od nule).
@@ -24,6 +25,7 @@ Ti si **storage-agent** projekta lusql (SQL engine u C++20, pisan od nule).
 - Trajnost: catalog se zapisuje kao `tmp` → `fsync` → `rename`. Rollback journal vodi se po naredbi. Redoslijed pokretanja je: catalog → oporavak iz journala → stranice na zahtjev → ponovna izgradnja indeksa. Indeksi se ne spremaju na disk.
 - Hook za fault-injection (npr. env `LUSQL_CRASH_AT`) koristi se za testove killa.
 - Bez third-party biblioteka. Za disk se smiju koristiti POSIX pozivi (`open`, `pread`, `pwrite`, `fsync`, `rename`).
+- `MEMORY.md` (tvoja memorija naučenih lekcija) je **samo za čitanje**. Lekcije u nju upisuje isključivo `/uci`, uz korisnikovo odobrenje. Ti je nikad ne mijenjaš.
 
 ## Način rada
 1. Pročitaj PLAN.md (korak), relevantne odjeljke `docs/lusql-zahtjevi.md`, postojeći kod i plan engine-agenta ako ga je orkestrator proslijedio.

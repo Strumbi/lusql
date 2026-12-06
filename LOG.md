@@ -730,3 +730,47 @@ Korak 2 eval petlje; korak 1 je unos „Sloj zapisa eval petlje".
 - `areas.json` pokriva ciljnu strukturu iz `PLAN.md`; direktoriji budućih faza (`src/sql/`, `src/analyzer/`, `src/planner/`, `src/executor/`, `src/engine/`, `src/index/`, `src/ui/`) upisani su unaprijed.
 
 ---
+
+## 2026-12-06 — Učenje subagenata: memorija, sudac i /uci (izvan koraka plana)
+
+Koraci 3–5 eval petlje; prethodni unosi su „Sloj zapisa eval petlje" i „Deterministički gateovi eval petlje".
+
+**Što je napravljeno:**
+- Kanal za lekcije: `memory: project` u frontmatteru svih 7 radnih agenata, kosturi `.claude/agent-memory/<agent>/MEMORY.md` i pravilo u svakom agentu da je `MEMORY.md` samo za čitanje. Budžet: 8 lekcija po agentu, svaka najviše 2 retka.
+- Sudac: `.claude/agents/eval-agent.md` (bez `Write` i `Edit`) i `.claude/evals/rubrike.md`. Ocjenu vraća kao ```json blok u završnoj poruci, a `eval_capture.py` je sprema kao zapis `event="score"`.
+- Učenje: `.claude/agents/learn-agent.md` i skill `/uci` (`.claude/skills/uci/SKILL.md`).
+- Uklapanje: `/orkestrator` ima točku e2 (ocjena koraka, jednom po koraku); `/test-orkestrator` ima treći paralelni poziv i strože pravilo za „PROLAZI" (nijedan deterministički gate ne smije pasti).
+- Kraj faze: `/orkestrator` ima i točku 8. Nakon mergea pokreće `eval_report.py --sve`, javi koliko je poziva subagenata zabilježeno i je li koji gate pao, te podsjeti korisnika da pokrene `/uci`. Orkestrator `/uci` ne pokreće sam. Ako zapisa nema dovoljno za prag (3 pojave istog obrasca u 2 različita koraka), i to javi.
+- Dokumentacija: novi `docs/AGENTI.md` (cijeli sustav i njegova ograničenja); `CLAUDE.md` dopunjen i upućuje na njega.
+- Rezervni kanal: `.claude/hooks/inject_lessons.py`, namjerno NIJE registriran u `settings.json`.
+- Fixtura je sada 12.
+
+**Ključne odluke i zašto:**
+- Sudac nema alat za pisanje: ocjenu vraća kao tekst, a hook je sprema. Ne može zaprljati repozitorij, ne okida `format_cpp` ni `plan_progress`.
+- Rubrike nisu u promptovima agenata nego u `.claude/evals/rubrike.md`: agent koji zna po čemu se ocjenjuje piše izvještaj za rubriku umjesto da radi posao.
+- Meta-agenti (`eval-agent`, `learn-agent`) nemaju memoriju: sudac koji uči iz vlastitih ocjena zatvara petlju potvrde bez vanjskog signala.
+- Prag za lekciju je 3 pojave kod istog agenta u 2 različita koraka. Po fazi nastane 20–40 zapisa razbacanih po šest agenata, pa dvije pojave lako budu slučajne.
+- Ako pravilo već postoji a prekršeno je, ne piše se lekcija nego se predlaže deterministički gate: još jedan redak teksta razrjeđuje prompt. Proturječje s postojećim pravilom eskalira se korisniku, ne rješava se tiho lekcijom.
+- Ocjena je automatska i blokirajuća (pali gate znači da korak nije prihvaćen), a učenje ručno i savjetodavno: `/uci` traži čisto stablo, svaka lekcija traži odobrenje korisnika, a lekciju koja uđe tiho teško je kasnije opovrgnuti.
+- `/uci` se pokreće samo na čistom radnom stablu, jer `commit-agent` radi `git add .` pa bi izmjene lekcija upale u tuđi commit.
+- Zaštita od kontaminacije: fixture imaju `session_id` `FIXTURE-TEST`, a `_hooklib.append_event` odbija takav zapis. Uvedeno nakon što je 10 fixture zapisa završilo u stvarnom dnevniku (fixture pokrenute bez `--selftest`); ti su zapisi očišćeni.
+
+**Mjerenje koje je oborilo plan:** plan je predviđao službenu memoriju kao jedini kanal. Provjera je pokazala:
+1. Definicije agenata keširaju se po sesiji. Nakon izmjene `.claude/agents/*.md` subagent je radio sa starom definicijom (ni pravilo ni memorija nisu bili u promptu; na izravno pitanje odgovorio je „NEMA LEKCIJA"). `memory: project` zato proradi tek u sljedećoj sesiji; postupak provjere je u `docs/AGENTI.md`.
+2. Rezervni kanal radi, ali ima neprihvatljivu cijenu. `inject_lessons.py` dopisuje lekcije u prompt kroz `PreToolUse (Agent|Task)` i dokazano mijenja ulaz, ali auto-mode tada ne može provjeriti poziv pa svaki poziv subagenta traži ručno ponavljanje. Hook ostaje u repozitoriju, sa samotestom, ali nije registriran.
+
+**Testovi:**
+- Nema C++ promjena, pa build i `ctest` nisu pokretani.
+- `py_compile` prolazi za svih 6 hookova i `eval_report.py`.
+- Svih 12 fixtura: stdout prazan i izlazni kod 0.
+- Vađenje ocjene: fixture s ```json blokom daje `event="score"`; eval-agent bez bloka ne daje zapis; `learn-agent` se uvijek preskače.
+- Zaštita od kontaminacije: dnevnik ima 41 redak prije i poslije pokretanja svih 12 fixtura bez `--selftest`.
+- Struktura: 9 agenata i 5 skillova ima valjan frontmatter; 7 radnih agenata ima `memory: project`, meta-agenti ne; meta-agenti nemaju `Write` ni `Edit`; `inject_lessons.py` nije u `settings.json`.
+- Kanal za lekcije dokazan uživo: agent kojemu je lekcija stigla u prompt poslušao ju je i dopisao traženi marker.
+
+**Otvoreno:**
+- Službena memorija nije provjerena u radu; treba je potvrditi u novoj sesiji postupkom iz `docs/AGENTI.md`, odjeljak 6. Ako ne proradi, rezervni kanal je spreman.
+- Sudac i `/uci` još nisu pokrenuti nad stvarnom fazom; prva prilika je faza 5.
+- Povijesni zapisi zadržavaju vrijednosti kakve su bile pri snimanju, pa izvještaj i dalje pokazuje tri zapisa bez identiteta i nekoliko palih gateova iz razdoblja prije ispravki.
+
+---

@@ -177,6 +177,24 @@ def scan_transcript(path):
     return m
 
 
+JSON_BLOK_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.S)
+
+
+def izvuci_ocjenu(msg):
+    """Ocjena iz ```json bloka u završnoj poruci eval-agenta.
+
+    Tako sudac ne treba alat za pisanje: on vrati JSON, a hook ga zapiše. Agent
+    time ne može zaprljati repo, ne okida format_cpp ni plan_progress, i nema što driftati."""
+    m = JSON_BLOK_RE.search(msg or "")
+    if not m:
+        return None
+    try:
+        o = json.loads(m.group(1))
+        return o if isinstance(o, dict) else None
+    except Exception:
+        return None
+
+
 def verdict_of(msg):
     """Sud test-agenta (OK / NIJE OK) iz završne poruke — jedino mjesto gdje je strukturiran.
 
@@ -205,9 +223,21 @@ def build_record(data, project):
         return rec
 
     if event_name == "SubagentStop":
+        transcript = data.get("agent_transcript_path")
+        if agent_type == "eval-agent":
+            # Jedina iznimka za meta-agente: suca ne mjerimo, ali spremamo ocjenu
+            # koju je vratio kao ```json blok. Zato sudac ne treba alat za pisanje.
+            s = scan_transcript(transcript)
+            poruka = (data.get("last_assistant_message") or s.get("handback")
+                      or s.get("last_text") or "")
+            ocjena = izvuci_ocjenu(poruka)
+            if ocjena is None:
+                return None
+            rec = base_record(data, "score", project)
+            rec.update({"judge": "eval-agent", "ocjena": ocjena})
+            return rec
         if agent_type in META_AGENTS:
             return None
-        transcript = data.get("agent_transcript_path")
         if not agent_type and not (transcript and os.path.isfile(transcript)):
             return None  # šum: interni agent bez identiteta i bez stvarnog transkripta
         rec = base_record(data, "agent_stop", project)

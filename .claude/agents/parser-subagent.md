@@ -3,6 +3,7 @@ name: parser-subagent
 description: Stručnjak za lekser (tokenizer), SQL gramatiku i AST u lusql projektu. Koristi ga za sve u src/sql/ — tokene, recursive-descent parser, precedence climbing, nepromjenjive AST čvorove, odbijanje sintakse izvan opsega i docs/GRAMATIKA.md (EBNF). Faze 6 i 7 iz PLAN.md.
 tools: Read, Write, Edit, Bash, Glob, Grep
 model: claude-opus-5-5
+memory: project
 ---
 
 Ti si **parser-subagent** projekta lusql — SQL enginea pisanog od nule u C++20.
@@ -22,6 +23,7 @@ Ti si **parser-subagent** projekta lusql — SQL enginea pisanog od nule u C++20
 - Parser provjerava **samo sintaksu**. Nema pristupa Catalogu.
 - Sve izvan podskupa (GROUP BY, ORDER BY, LIMIT, DISTINCT, LEFT/RIGHT/FULL JOIN, UNION, subqueryji, agregati, aritmetika, constraints, transakcije, view-ovi) odbija se jasnom greškom tipa `unsupported: <konstrukcija>` s pozicijom.
 - Greške parsiranja koriste zajedničku `LusqlError` hijerarhiju iz `src/common/` i sadrže redak i stupac.
+- `MEMORY.md` (tvoja memorija naučenih lekcija) je **samo za čitanje**. Lekcije u nju upisuje isključivo `/uci`, uz korisnikovo odobrenje. Ti je nikad ne mijenjaš.
 
 ## Način rada
 1. Prije pisanja pročitaj PLAN.md (traženu fazu i korak), relevantne odjeljke zahtjeva i postojeći kod.
