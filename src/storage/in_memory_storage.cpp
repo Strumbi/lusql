@@ -179,6 +179,7 @@ RID InMemoryStorage::insert(TableId id, const Row& row) {
         t.slots.pop_back();
         throw;
     }
+    ++t.liveRows;
     return rid;
 }
 
@@ -273,6 +274,14 @@ void InMemoryStorage::remove(TableId id, RID rid) {
         e.index->remove(keyAt(slot.row, e.column), rid);
     slot.deleted = true;
     slot.row = Row{};
+    --t.liveRows;
+}
+
+// Varijanta: održavani brojač (O(1)) umjesto prebrojavanja slotova (O(n)), jer planer poziva
+// rowCount po upitu. update ga ne dira (RID ostaje isti, red ostaje živ); dropTable briše
+// cijeli Table pa brojač nestaje s njim.
+std::size_t InMemoryStorage::rowCount(TableId id) {
+    return tableOrThrow(id).liveRows;
 }
 
 InMemoryStorage::IndexEntry* InMemoryStorage::findIndex(Table& t, std::string_view name) noexcept {

@@ -25,6 +25,7 @@ class InMemoryStorage final : public StorageEngine {
     void update(TableId id, RID rid, const Row& row) override;
     void remove(TableId id, RID rid) override;
     std::unique_ptr<RowIterator> scan(TableId id) override;
+    std::size_t rowCount(TableId id) override;
     void createIndex(TableId id, std::string name, std::size_t column, IndexKind kind) override;
     void dropIndex(TableId id, std::string_view name) override;
     const Index& index(TableId id, std::string_view name) override;
@@ -46,6 +47,7 @@ class InMemoryStorage final : public StorageEngine {
             0; // jedinstven po createTable; iterator ga koristi za detekciju dropa
         std::vector<Type> types;
         std::vector<Slot> slots;
+        std::size_t liveRows = 0; // održavani brojač živih slotova (insert++, remove--)
         std::vector<IndexEntry> indexes; // redoslijed stvaranja
     };
 

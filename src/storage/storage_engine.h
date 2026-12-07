@@ -98,6 +98,10 @@ class StorageEngine {
     // Baca internal za nepoznat id.
     virtual std::unique_ptr<RowIterator> scan(TableId id) = 0;
 
+    // Broj živih redova tablice (tombstonei se ne broje). Planer ga koristi kao heuristiku za
+    // redoslijed joina; ne otvara scan i ne dira retke. Baca internal za nepoznat id.
+    virtual std::size_t rowCount(TableId id) = 0;
+
     // Stvara indeks `name` nad stupcem `column` i odmah ga gradi iz postojećih živih redova
     // (kratki red -> NULL -> ne ulazi). Tip ključa = tip stupca. Jaka garancija: indeks se gradi
     // sa strane i tek onda dodaje. Ime se uspoređuje točno (bajt po bajt). Baca internal:
