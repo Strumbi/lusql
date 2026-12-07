@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <functional>
 #include <limits>
 
 #include "common/compare.h"
@@ -151,6 +152,68 @@ TEST_P(KeyGuard, ParamNullAndNaNOuterKeyIsEmptyOnEveryOpen) {
     const Row dnul = {Value{kNull}};
     dref.row = &dnul;
     EXPECT_TRUE(drainItems(*dop).empty());
+}
+
+// --- ključ krivog tipa kroz operator (rupa iz koraka K2) --------------------------
+// Planer nikad ne šalje ključ krivog tipa (binder odbija INTEGER = TEXT, a planer provjerava tip
+// literala), pa je ovo obrana u dubini. Stvarno ponašanje, jednako za HASH i BTREE: factory ne
+// baca, a open() baca internal "index: key type mismatch: expected X, got Y". Ključ krivog tipa
+// se NE pretvara tiho u prazan rezultat (INTEGER 1 nije jednak DOUBLE 1.0 ni TEXT '1').
+
+namespace {
+
+void expectKeyTypeMismatch(const std::function<void()>& open) {
+    try {
+        open();
+        ADD_FAILURE() << "očekivan internal error: key type mismatch";
+    } catch (const LusqlError& e) {
+        EXPECT_EQ(e.kind(), ErrorKind::Internal);
+        EXPECT_NE(std::string(e.what()).find("key type mismatch"), std::string::npos) << e.what();
+    }
+}
+
+} // namespace
+
+TEST_P(KeyGuard, EqKeyOfWrongTypeThrowsInternalAtOpenNotAtConstruction) {
+    for (const Value& k : {makeText("1"), makeBool(true), makeDouble(1.0)}) {
+        std::unique_ptr<IndexScan> op;
+        ASSERT_NO_THROW(op = IndexScan::eq(st, kT, "ix_k", k)) << toSqlLiteral(k);
+        expectKeyTypeMismatch([&] { op->open(); });
+    }
+    // Obrnuto: INTEGER ključ nad DOUBLE indeksom.
+    std::unique_ptr<IndexScan> d;
+    ASSERT_NO_THROW(d = IndexScan::eq(st, kT, "ix_d", makeInt(1)));
+    expectKeyTypeMismatch([&] { d->open(); });
+}
+
+TEST_P(KeyGuard, EqKeyOfWrongTypeThrowsEvenWhenNoRowCouldMatch) {
+    // Nepostojeća vrijednost pravog tipa je prazan rezultat; kriva vrsta je greška, ne prazno.
+    EXPECT_EQ(count(IndexScan::eq(st, kT, "ix_k", makeInt(999))), 0U);
+    auto op = IndexScan::eq(st, kT, "ix_k", makeText("999"));
+    expectKeyTypeMismatch([&] { op->open(); });
+}
+
+TEST_P(KeyGuard, ParamOuterValueOfWrongTypeThrowsInternalAtOpen) {
+    OuterRowRef ref;
+    auto op = IndexScan::param(st, kT, "ix_k", ref, 0);
+    const Row bad = {makeText("2")};
+    ref.row = &bad;
+    expectKeyTypeMismatch([&] { op->open(); });
+    // Nakon greške isti operator se i dalje može otvoriti ispravnim ključem.
+    const Row ok = {makeInt(2)};
+    ref.row = &ok;
+    EXPECT_EQ(drainItems(*op).size(), 1U);
+}
+
+TEST_P(KeyGuardRange, RangeBoundOfWrongTypeThrowsInternalAtOpen) {
+    IndexRange lo;
+    lo.lo = makeText("1");
+    auto a = IndexScan::range(st, kT, "ix_k", lo);
+    expectKeyTypeMismatch([&] { a->open(); });
+    IndexRange hi;
+    hi.hi = makeDouble(3.0);
+    auto b = IndexScan::range(st, kT, "ix_k", hi);
+    expectKeyTypeMismatch([&] { b->open(); });
 }
 
 // --- isIndexableKey (B8) -----------------------------------------------------

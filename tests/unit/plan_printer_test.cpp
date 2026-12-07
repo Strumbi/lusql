@@ -233,6 +233,31 @@ TEST_F(PrinterTest, Section6ExampleMatchesRequirementsDocument) {
                                           "   └─ SeqScan(orders)\n");
 }
 
+// §6 end-to-end: SQL -> binder -> planer (9b.2 + 9b.3) -> printer, bez ručno građenog plana.
+// Jedini ulaz je BTREE indeks idx_users_age na age; ispis mora biti znak-po-znak primjer iz §6.
+TEST_F(PrinterTest, Section6ExampleEndToEndFromSqlMatchesRequirementsDocument) {
+    cat.createIndex("idx_users_age", "users", "age", IndexKind::BTree);
+    auto p =
+        planSql(cat, "SELECT name FROM users u JOIN orders o ON u.id = o.user_id WHERE age > 30");
+    EXPECT_EQ(p.print(), "Project([name])\n"
+                         "└─ NestedLoopJoin(on: u.id = o.user_id)\n"
+                         "   ├─ IndexScan(users, idx_users_age, age > 30)\n"
+                         "   └─ SeqScan(orders)\n");
+}
+
+// Isti upit bez indeksa ili s HASH indeksom na age: raspon ne smije na indeks (SeqScan + Filter).
+TEST_F(PrinterTest, Section6QueryWithoutBTreeIndexFallsBackToSeqScanAndFilter) {
+    const std::string expected = "Project([name])\n"
+                                 "└─ NestedLoopJoin(on: u.id = o.user_id)\n"
+                                 "   ├─ SeqScan(users) + Filter\n"
+                                 "   └─ SeqScan(orders)\n";
+    const std::string sql =
+        "SELECT name FROM users u JOIN orders o ON u.id = o.user_id WHERE age > 30";
+    EXPECT_EQ(plan(sql), expected);
+    cat.createIndex("idx_users_age", "users", "age", IndexKind::Hash);
+    EXPECT_EQ(plan(sql), expected);
+}
+
 // --- izrazi ------------------------------------------------------------------------
 
 TEST_F(PrinterTest, MultipleConjunctsAreJoinedWithAnd) {
