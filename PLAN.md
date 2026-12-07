@@ -204,7 +204,7 @@ lusql/
 
 ### 9b. Planer
 
-- [ ] 1. Razdvojiti `WHERE` na konjunkte (`AND`) i dodijeliti ih tablicama (push-down filtera na scan).
+- [x] 1. Razdvojiti `WHERE` na konjunkte (`AND`) i dodijeliti ih tablicama (push-down filtera na scan).
 - [ ] 2. **Odabir pristupa** za svaku tablicu:
    - `col = literal` + bilo koji indeks → `IndexScan` (eq)
    - `col < > <= >= / BETWEEN` + BTREE → `IndexScan` (range)
@@ -212,7 +212,7 @@ lusql/
    - preostali konjunkti ostaju u `Filter` iznad scana.
 - [ ] 3. **Redoslijed joina (heuristika):** tablica koja ima indeks na stupcu iz `ON` uvjeta ide na unutarnju (desnu) stranu i koristi `IndexScan` s ključem iz lijevog reda (parametrizirani index lookup); inače manja tablica (po broju redaka) ide unutra.
 - [ ] 4. Budući da redoslijed tablica u planu može odstupati od `FROM`, `Project` na kraju mapira stupce prema originalnom upitu → rezultat ne ovisi o redoslijedu u `FROM/JOIN`.
-- [ ] 5. Ispis plana kao stablo (`├─ └─`) u formatu iz §6, npr. `IndexScan(users, idx_users_id, id = 1000)`, `SeqScan(users) + Filter`.
+- [x] 5. Ispis plana kao stablo (`├─ └─`) u formatu iz §6, npr. `IndexScan(users, idx_users_id, id = 1000)`, `SeqScan(users) + Filter`.
 
 ### 9c. DML i DDL izvršavanje
 

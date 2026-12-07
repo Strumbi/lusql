@@ -1,10 +1,9 @@
 #include "executor/scan.h"
 
-#include <cmath>
 #include <string>
 #include <utility>
-#include <variant>
 
+#include "common/compare.h"
 #include "index/index.h"
 #include "lusql/error.h"
 
@@ -35,19 +34,6 @@ void SeqScan::close() {
 // ---------------------------------------------------------------------------
 // IndexScan
 // ---------------------------------------------------------------------------
-
-namespace {
-
-// NULL i NaN se ne pohranjuju u indeks i nikad se ne spajaju.
-bool isUnmatchableKey(const Value& v) noexcept {
-    if (isNull(v)) {
-        return true;
-    }
-    const double* d = std::get_if<double>(&v);
-    return d != nullptr && std::isnan(*d);
-}
-
-} // namespace
 
 IndexScan::IndexScan(StorageEngine& s, TableId t, std::string index, Mode mode)
     : s_(s), t_(t), index_(std::move(index)), mode_(mode) {}
@@ -93,7 +79,8 @@ void IndexScan::open() {
                                    std::to_string(outerRow.size()) + " values");
         }
         paramKey = &outerRow[outerPos_];
-        if (isUnmatchableKey(*paramKey)) {
+        // NULL i NaN se ne pohranjuju u indeks i nikad se ne spajaju.
+        if (!isIndexableKey(*paramKey)) {
             open_ = true;
             return;
         }

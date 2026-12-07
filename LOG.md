@@ -1428,3 +1428,40 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
   - **Mjerni gate „testovi pokrenuti" pao je jednom u ovom koraku, i to kao lažni pozitiv.** Poziv je bio čista git provjera commita K1, u kojoj testovi nemaju smisla, ali izuzeće `samo_git_provjera` nije priznato jer naredba za provjeru `Co-Authored-By` retka sadrži `tail` i `cat -A`, a popis bezopasnih naredbi priznaje samo `echo`, `true`, `false` i `:`. Uzrok je formulacija u promptu orkestratora, ne propust agenta. Kandidat za `/uci`: proširiti popis na read-only ljuskine alate (`cat`, `tail`, `head`, `grep`, `diff`).
 
 ---
+
+---
+
+## 2026-12-07 — Faza 9, komad K3 (dio): planer i ispis plana (koraci 9b.1 i 9b.5)
+
+- **Što je napravljeno:**
+  - Implementirani su **9b.1** (razdvajanje `WHERE` na konjunkte i dodjela tablicama, uz `Project`) i **9b.5** (ispis plana kao stablo).
+  - **Namjerno NIJE implementirano: 9b.2** (odabir pristupa preko indeksa), **9b.3** (heuristika redoslijeda joina) i testovi permutacija iz **9b.4**. U ovom krugu su svi scanovi `Access::Seq`, a redoslijed joina je FROM redoslijed. **Planer dakle nije gotov**; ne čitati ovaj unos kao kraj odjeljka 9b.
+  - Nove datoteke: `src/planner/plan.h`, `src/planner/planner.{h,cpp}`, `src/planner/plan_printer.{h,cpp}`, `src/executor/build.{h,cpp}`, `src/executor/select.{h,cpp}`, fixture `tests/fixtures/deps/planner_bad/bad.h`.
+  - Izmijenjeno: root `CMakeLists.txt` (4 nova `.cpp` u `lusql_core`), `tests/CMakeLists.txt` (`planner_deps` i selftest; `planner/plan.h` dodan u `-DALLOWED` za `executor_deps` i njegov selftest), `src/common/compare.{h,cpp}` (nova `isIndexableKey`), `src/executor/scan.cpp`.
+  - Novi testovi: `tests/unit/planner_test.cpp`, `plan_printer_test.cpp`, `select_test.cpp`, `executor_index_key_guard_test.cpp`, uz pomoćni `planner_test_util.h`.
+- **Ključne odluke i zašto:**
+  - **Odluke korisnika:**
+    1. `Filter` se u ispisu plana piše **gol**, bez predikata: `SeqScan(users) + Filter`. Razlog: `docs/lusql-zahtjevi.md` §14 to navodi kao doslovno očekivani izlaz, a zahtjevi su izvor istine. `IndexScan` predikat **zadržava** (§14, §6).
+    2. Višetablični konjunkt iz `WHERE` ispisuje se u joinu zajedno s `ON` uvjetima pod oznakom `on:`, spojen s ` AND `; nema zasebne oznake `where:`. Format prati §6.
+    3. DML ispis plana radi se odmah: printer ima preopterećenje `toString(const PlanNode&, const TableSchema&)` za `planTableAccess`, pa će `.plan UPDATE …` raditi kad REPL stigne u fazi 10.
+    4. `executor_deps` i njegov selftest dobivaju `planner/plan.h` u `-DALLOWED`, na oba mjesta. Smjer Planner → Executor je dokumentirana arhitektura (CLAUDE.md), a executor izvršava planove. **`planner/planner.h` ostaje executoru zabranjen**, pa gradnja planova ne može iscuriti u executor.
+  - **Odluke implementatora:**
+    5. Planer gradi **zasebno nepromjenjivo stablo `PlanNode`**, a `executor/build.cpp` ga prevodi u stablo `Operator`. Tako ispis plana i testovi planera ne trebaju ni storage ni podatke.
+    6. **Planer ne ovisi o storageu.** Brojeve redaka prima kao `std::span<const std::size_t> rowCounts`; `StorageEngine::rowCount` zove samo `executor::rowCountsOf()` (`src/executor/select.cpp`). Za jednu tablicu planer prihvaća 0 ili 1 element; za n ≥ 2 traži točno n, inače baca `internal`.
+    7. `plan.h` slijedi obrazac iz `bound.h`: čvorovi samo na heapu, nekopirljivi, `const` članovi, `kind()` + `as<T>()`, a potrošači `switch` su **bez `default:`** (provjereno grepom po `src/planner/` i `src/executor/build.cpp`, `select.cpp`).
+    8. Konstruktori u `plan.h` bacaju `errors::internal("planner: ...")` kao drugu liniju obrane: `IndexEq` s NULL/NaN ključem ili `IndexRange` s NULL/NaN granicom; nesklad pristupa i imena indeksa (`Seq` mora imati prazno ime, `Index*` neprazno); neprazan `consumed` uz pristup koji nije Eq/Range; `nullptr` konjunkt; layout scana koji svoj slot ne stavlja na pomak 0; `JoinPlan` s `nullptr` djetetom ili desnom stranom koja nije `Scan`; `ProjectPlan` s različitim brojem pozicija i imena.
+    9. **ON i WHERE čine jedan skup konjunkata** (unutarnji join). Dodjela po skupu slotova S koje konjunkt referencira: |S| = 1 ide u scan tog slota; |S| ≥ 2 u `on` **najnižeg** joina u kojem su svi slotovi iz S već postavljeni; |S| = 0 (konstanta) u rezidual **krajnje lijevog** scana. Invarijanta: svaki konjunkt završava na točno jednom mjestu.
+    10. **`Project` se izostavlja kad je mapiranje identitet**, uspoređeno s **konačnom** širinom spojenog reda — dakle i za `SELECT *` nad joinom u FROM redoslijedu, ne samo nad jednom tablicom. Time `.plan SELECT * FROM users WHERE id = 1000` može dati točno redak iz §14.
+    11. **`isIndexableKey(const Value&)`** je nova u `src/common/compare.{h,cpp}` (`!isNull && !isnan`) i jedino je mjesto te provjere; koristi je `plan.h` i `scan.cpp`. `scan.cpp` je svoj anonimni `isUnmatchableKey` zamijenio njome 1:1 (`isUnmatchableKey` ≡ `!isIndexableKey`).
+    12. **`isUnmatchableKey` je i prije imao samo jedan poziv** — u `IndexScan::open()` za `Mode::Param`. Načini `eq` i `range` oslanjaju se na to da `Index::lookup` i `Index::range` sami vraćaju prazno za NULL i NaN ključ. To nije promijenjeno, ali je sada zaključano testovima (`tests/unit/executor_index_key_guard_test.cpp`).
+    13. **Spojne točke za sljedeći krug** su dvije anonimne funkcije u `src/planner/planner.cpp`: `chooseJoinOrder` (zasad FROM redoslijed; `rowCounts` ignorira) i `chooseAccess` (zasad `Seq`; ugovor mu je da pokrivene konjunkte premjesti iz `filter` u `ScanAccess::consumed`). Dodjela konjunkata već radi po stvarnom redoslijedu (`depth[slot]`), pa permutacija iz 9b.3 treba raditi bez izmjene dodjele.
+    14. **Ograničenje preneseno iz K2:** NULL se nikad ne upisuje u indeks, pa planer ne smije poslati NULL ni NaN ključ u indeks niti planirati `IS NULL` preko indeksa. Zasad je to zaključano konstruktorima iz točke 8; provedba u `chooseAccess` dolazi u 9b.2.
+    15. `planner_deps`: dopušteni su samo `analyzer/bound.h` i `catalog/schema.h`, uz prefikse `planner/`, `common/`, `lusql/`. Selftest `planner_deps_selftest` ima trajni fixture `tests/fixtures/deps/planner_bad/` s točno 3 zabranjena includea.
+- **Testovi:**
+  - `ctest` 735 → **852**, svih 852 prolazi (+117), build bez upozorenja uz `-Werror`.
+  - Pokriveno: ispis plana (`plan_printer_test.cpp`), planer (`planner_test.cpp`), izvršavanje SELECT-a (`select_test.cpp`) i zaštita ključeva indeksa (`executor_index_key_guard_test.cpp`).
+  - Dva testa vrijedi istaknuti: `Section6ExampleMatchesRequirementsDocument` ručno gradi plan iz §6 i uspoređuje ispis **doslovno** s primjerom iz zahtjeva, a drugi test obilaskom stabla provjerava invarijantu da svaki konjunkt završi na točno jednom mjestu.
+- **Otvoreno / sljedeće:**
+  - Preostaju **9b.2** (odabir pristupa), **9b.3** (redoslijed joina) i testovi permutacija iz **9b.4**; zatim K4 (9c).
+  - Test `PlannerTest.PlanIsIndependentOfRowCountsInThisRound` bilježi da je redoslijed u ovom krugu FROM redoslijed. **Treba ga izmijeniti ili ukloniti kad stigne 9b.3.**
+  - Provedba pravila „bez NULL/NaN ključa u indeksu i bez `IS NULL` preko indeksa" u `chooseAccess` (9b.2).

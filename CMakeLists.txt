@@ -88,6 +88,10 @@ add_library(lusql_core STATIC
   src/executor/eval.cpp
   src/executor/scan.cpp
   src/executor/operators.cpp
+  src/executor/build.cpp
+  src/executor/select.cpp
+  src/planner/planner.cpp
+  src/planner/plan_printer.cpp
 )
 add_library(lusql::core ALIAS lusql_core)
 target_include_directories(lusql_core
