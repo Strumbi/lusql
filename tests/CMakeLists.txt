@@ -24,6 +24,8 @@ add_executable(lusql_tests
   unit/catalog_validation_test.cpp
   unit/compare_test.cpp
   unit/error_test.cpp
+  unit/executor_eval_test.cpp
+  unit/executor_operator_test.cpp
   unit/btree_index_test.cpp
   unit/hash_index_test.cpp
   unit/value_key_test.cpp
@@ -102,3 +104,23 @@ add_test(NAME analyzer_deps
           "-DALLOWED=sql/ast.h"
           "-DALLOWED_PREFIXES=analyzer/|common/|lusql/|catalog/"
           -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+
+# Faza 9: executor smije ovisiti samo o bound stablu, shemi, StorageEngine sučelju i layoutu
+# slotova — nikad o InMemoryStorage, index/, sql/ ni engine/ (executor radi preko apstrakcije).
+add_test(NAME executor_deps
+  COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/executor
+          -DMODULE=executor
+          "-DALLOWED=analyzer/bound.h|catalog/schema.h|storage/storage_engine.h|planner/slot_layout.h"
+          "-DALLOWED_PREFIXES=executor/|common/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+
+# Dokaz da executor_deps može pasti: ista skripta nad trajnim fixtureom s 3 nedopuštena includea
+# (tests/fixtures/deps/executor_bad/bad.h, ne kompajlira se). Test je zelen samo ako skripta pada.
+add_test(NAME executor_deps_selftest
+  COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/deps/executor_bad
+          -DMODULE=executor
+          "-DALLOWED=analyzer/bound.h|catalog/schema.h|storage/storage_engine.h|planner/slot_layout.h"
+          "-DALLOWED_PREFIXES=executor/|common/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+set_tests_properties(executor_deps_selftest PROPERTIES
+  PASS_REGULAR_EXPRESSION "executor krši ovisnosti: 3 nedopuštenih includea")

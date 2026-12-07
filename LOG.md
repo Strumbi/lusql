@@ -1344,3 +1344,45 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
   - Budžet lekcija je prazan kod svih agenata; sustav se oslanja isključivo na determinističke gateove.
 
 ---
+
+## 2026-12-07 — Faza 9, koraci 9a.1, 9a.7, 9a.2, 9a.4 i 9a.5 (komad K1): Volcano jezgra executora
+- **Što je napravljeno:**
+  - Implementiran je K1 faze 9 — Volcano jezgra executora. Nove datoteke:
+    - `src/planner/slot_layout.h` — `SlotLayout{offset}`, konstanta `kAbsent`, `single(slotCount, slot)`, `position(BoundColumn) -> optional<size_t>`. Uključuje samo `analyzer/bound.h` i standardnu biblioteku.
+    - `src/executor/operator.h` — `Operator` (`open/next/close`), `OperatorPtr`, `RowSource` (listovi; `next()` je `final` i premješta `item->second`).
+    - `src/executor/eval.{h,cpp}` — `evalValue`, `evalPredicate`, `evalConjunction`.
+    - `src/executor/scan.{h,cpp}` — `SeqScan`.
+    - `src/executor/operators.{h,cpp}` — `Filter`, `Project`.
+  - Testne datoteke (test-agent):
+    - `tests/unit/executor_test_util.h` — `ExecFixture` s tablicom `users(id, name, age)` istodobno u Catalogu i `InMemoryStorage`u s istim `TableId`, graditelji bound izraza i `drain()`.
+    - `tests/unit/executor_eval_test.cpp` (25 testova), `tests/unit/executor_operator_test.cpp` (30 testova: SeqScan 11, Filter 11, Project 8).
+    - `tests/fixtures/deps/executor_bad/bad.h` — trajni fixture s točno 3 nedopuštena includea (`storage/in_memory_storage.h`, `sql/parser.h`, `engine/engine.h`) i nekoliko dopuštenih, da se potvrdi da se dopušteni ne broje. Ne kompajlira se ni u jednom cilju.
+  - Izmijenjeno: root `CMakeLists.txt` (3 nova `.cpp` u `lusql_core`), `tests/CMakeLists.txt` (2 nova test `.cpp`, ctestovi `executor_deps` i `executor_deps_selftest`).
+- **Ključne odluke i zašto:**
+  1. **`Operator::next()` vraća `std::optional<Row>` po vrijednosti**, a retci se premještaju, ne kopiraju. Interni buffer s referencom odbačen je jer je ugovor „referenca vrijedi do sljedećeg `next`" lako prekršiti u nested-loop joinu, gdje se desna strana skenira iznova za svaki lijevi red.
+  2. **RID ne teče kroz stablo operatora.** Listovi (`SeqScan`, kasnije `IndexScan`) nasljeđuju `RowSource`, koji uz `next()` ima `nextItem() -> optional<ScanItem>` s RID-om. DML koristi list izravno i treba RID; SELECT koristi `next()` i RID nikad ne vidi.
+  3. **`SlotLayout` prevodi `BoundColumn{tableSlot, columnIndex}` u jednu poziciju** u (moguće spojenom) retku, kao `offset[tableSlot] + columnIndex`. Vrijednost `kAbsent` znači da slot nije u retku. Svaki `Filter` (i kasnije `NestedLoopJoin`) nosi **vlastiti** layout, jer planer bira redoslijed joina, pa `tableSlot` iz bindera nije pomak u retku. Executor time ostaje čisto indeksiranje, bez traženja po imenu (§5).
+  4. **Stanje otvorenosti.** `SeqScan` ga drži kao `it_ != nullptr`, `Filter` i `Project` kao zastavicu `open_`. `open()` uvijek iznova poziva `scan()` odnosno `child->open()`, pa dvostruki `open()` kreće ispočetka — to je zahtjev ponovne otvorivosti iz §6. `close()` je idempotentan.
+  5. **`next()` prije `open()` ili nakon `close()` baca `internal`**, umjesto da tiho vrati `nullopt`. Odluku je potvrdio orkestrator: dosljedna je slučaju „prije `open()`" i obrambenija, jer tihi `nullopt` pretvara grešku u programu u prazan rezultat upita.
+  6. **Kratki spoj u evaluatoru.** `BoundAnd` ne računa desnu stranu kad je lijeva False, a `BoundOr` kad je lijeva True; `evalConjunction` staje na prvom False. Rezultat je isti kao kod `triAnd`/`triOr`, ali greška `internal` iz desne strane se tada ne pojavi. Zaključano testom (`False AND <stupac izvan layouta>` daje False i ne baca, uz kontrolni test koji pokazuje da se bez kratkog spoja zaista baca).
+  7. **Predikat nad vrijednošću.** `evalPredicate` nad literalom ili stupcem: bool daje Tri, NULL daje Unknown, svaki drugi tip daje `internal("executor: predicate operand is not BOOLEAN")`. Analyzer to već sprječava, pa je riječ o obrani u dubinu.
+  8. **`evalValue` predikata vraća bool `Value`:** True daje `true`, False daje `false`, **UNKNOWN daje NULL**.
+  9. **`Project` kopira vrijednosti**, dok ostatak stabla retke premješta, jer se ista pozicija smije tražiti više puta (`SELECT a, a`).
+  10. **Rana provjera u konstruktorima.** `Filter` baca `internal` za `child == nullptr` ili konjunkt `nullptr`, `Project` za `child == nullptr`.
+  11. **Iza `switch`a bez `default:`** stoji izraz koji sprječava upozorenje da funkcija ne vraća vrijednost: u `evalValue` i `evalPredicate` to je `throw internal("executor: unknown expression kind")`, a `triToValue` iza svog `switch`a ima `return Value{kNull}` s komentarom da je nedostižno; uzor je `triNot`. `switch` ostaje bez `default:` da `-Wswitch` uz `-Werror` javi nepokrivenu vrstu.
+  12. **Sve usporedbe idu kroz `compare()`.** Provjereno grepom po `src/executor/`: nijedna usporedba `Value` vrijednosti ne postoji izvan `compare()`; jedini `==`/`!=` su nad `Tri` i `bool` te aritmetika pozicija. `Filter` propušta samo `Tri::True` (kroz `isTrue`).
+  13. **Ovisnosti executora su mehanički zaključane** novim ctestom `executor_deps`: dopušteni su točno `analyzer/bound.h`, `catalog/schema.h`, `storage/storage_engine.h`, `planner/slot_layout.h` te prefiksi `executor/`, `common/`, `lusql/`. Time su `storage/in_memory_storage.h`, `index/`, `sql/` i `engine/` zabranjeni — executor radi samo preko apstraktnog `StorageEngine`, što je priprema za fazu 11.
+  14. **Negativni dokaz bez diranja `src/`.** Da `executor_deps` može pasti dokazuje **trajni** ctest `executor_deps_selftest` nad fixtureom `tests/fixtures/deps/executor_bad/`, s `PASS_REGULAR_EXPRESSION "executor krši ovisnosti: 3 nedopuštenih includea"`. Skripta nad fixtureom ispiše tri retka `nedopusten include …` pa tu poruku. Ovo je namjerna promjena postupka u odnosu na fazu 8, gdje je isti dokaz izveden privremenom izmjenom `src/analyzer/scope.cpp` i time oborio tri mjerna gatea; pravilo je nakon toga upisano u `.claude/skills/orkestrator/SKILL.md`.
+- **Testovi:**
+  - `ctest` 553 → **610**, svih 610 prolazi, build bez ijednog upozorenja uz `-Werror`. Novo: 55 gtest testova i 2 ctesta (`executor_deps`, `executor_deps_selftest`).
+  - Pokriveno: tablice trostruke logike 3×3 za AND i OR; `NULL = NULL`, `x = NULL`, `NULL <> 1` daju Unknown; `BETWEEN` s NULL granicom (uključujući `5 BETWEEN 6 AND NULL` = False); `NOT BETWEEN` od Unknown daje Unknown; `IS [NOT] NULL` nikad ne daje Unknown; pomak slota `{3,0}` (stupac `(0,1)` čita `row[4]`); kratki spoj uz kontrolni test; `evalConjunction({})` daje True; SeqScan nad praznom tablicom, redoslijed redaka, kratki red nakon `addColumn` dopunjen NULL-ovima, preskakanje tombstonea, `next()` prije `open()` i nakon `close()`, dvostruki `open()`, `nullopt` nakon kraja, dvostruki `close()`, ispravni RID-ovi iz `nextItem()`; Filter odbacuje Unknown i False, ponovno otvaranje, prazan popis konjunkata, konstruktor s `nullptr`; Project s premetnutim i ponovljenim pozicijama, prazan popis pozicija (isti broj redaka, prazni retci), pozicija izvan retka baca, ponovno otvaranje.
+  - Svi mjerni gateovi prolaze (5 poziva subagenata, 0 palih gateova).
+- **Otvoreno / sljedeće:**
+  - K1 je samo jezgra. Slijede **K2** (`IndexScan`, `NestedLoopJoin`), **K3** (planer i ispis plana) i **K4** (DML/DDL izvršavanje).
+  - **Preduvjet P0 prije K3:** `StorageEngine` ne izlaže broj živih redaka, a heuristika redoslijeda joina (9b.3) ga treba. Planirano je dodati `rowCount(TableId)` (storage-agent). Planer brojeve prima kao ulaz, pa i dalje ne ovisi o storageu.
+  - **`Catalog` nema `dropIndex`**, pa se atomarni DDL (9c.3) planira izvesti radom nad **kopijom** Cataloga uz potvrdu `move`-dodjelom koja ne baca, umjesto kompenzacijom.
+  - **DELETE se ne može kompenzirati** kroz postojeće sučelje (nema poništenja brisanja, a ponovni `insert` dao bi novi RID). Atomarnost DML-a počiva na potpunoj validaciji unaprijed; to je izvedivo jer u podržanom jeziku nema podatkovno ovisnih grešaka izvršavanja (nema aritmetike, a tipovi se provjeravaju u binderu). Detaljna odluka slijedi s K4.
+  - `executor_deps` je mehanički dokaz **samo za `#include`**, kao i `analyzer_deps`: ne bi uhvatio ovisnost bez includea.
+  - Redoslijed redaka u joinu ovisit će o planu, pa će se „identični rezultati s indeksom i bez" (§8) za join provjeravati kao **isti multiskup**, a za jednu tablicu i kao isti redoslijed (indeks vraća RID-ove uzlazno, kao i SeqScan). Dolazi s K2 i K3.
+
+---
