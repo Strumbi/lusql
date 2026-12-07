@@ -14,6 +14,7 @@
 
 #include "analyzer/bound.h"
 #include "catalog/catalog.h"
+#include "executor/eval.h"
 #include "executor/operator.h"
 #include "lusql/error.h"
 #include "lusql/value.h"
@@ -111,6 +112,31 @@ inline std::vector<Row> drain(executor::Operator& op) {
 
 inline planner::SlotLayout layout1() {
     return planner::SlotLayout::single(1, 0);
+}
+
+// Iscrpi list s RID-ovima (open/nextItem.../close).
+inline std::vector<ScanItem> drainItems(executor::RowSource& op) {
+    std::vector<ScanItem> out;
+    op.open();
+    while (std::optional<ScanItem> it = op.nextItem()) {
+        out.push_back(std::move(*it));
+    }
+    op.close();
+    return out;
+}
+
+// Referentni scan: sve žive retke tablice za koje je predikat True (SeqScan + Filter semantika,
+// ali s RID-ovima). Predikat adresira slot 0 s pomakom 0.
+inline std::vector<ScanItem> scanWhere(StorageEngine& s, TableId t, const bound::BoundExpr& pred) {
+    std::vector<ScanItem> out;
+    const planner::SlotLayout l = layout1();
+    std::unique_ptr<RowIterator> it = s.scan(t);
+    while (std::optional<ScanItem> item = it->next()) {
+        if (isTrue(executor::evalPredicate(pred, item->second, l))) {
+            out.push_back(std::move(*item));
+        }
+    }
+    return out;
 }
 
 } // namespace lusql::testutil

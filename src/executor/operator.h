@@ -36,6 +36,13 @@ class Operator {
 
 using OperatorPtr = std::unique_ptr<Operator>;
 
+// Trenutni lijevi red NestedLoopJoina za parametrizirani lookup unutarnje strane (PLAN P3).
+// Join ga posjeduje na stabilnoj adresi i postavlja `row` prije svakog right->open();
+// nakon close() je nullptr. Unutarnji operator ga samo čita.
+struct OuterRowRef {
+    const Row* row = nullptr;
+};
+
 // List stabla (SeqScan, IndexScan). Uz next() nudi i nextItem() s RID-om, samo za DML.
 class RowSource : public Operator {
   public:

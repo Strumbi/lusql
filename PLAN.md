@@ -196,10 +196,10 @@ lusql/
 
 - [x] 1. Sučelje `Operator { open(); optional<Row> next(); close(); }` — **ponovno otvorivo** (`open()` nakon `close()` kreće ispočetka).
 - [x] 2. `SeqScan(table)` — preko `storage.scan()`.
-- [ ] 3. `IndexScan(table, index, eq | range)` — dohvaća RID-ove iz indeksa pa `storage.get()`.
+- [x] 3. `IndexScan(table, index, eq | range)` — dohvaća RID-ove iz indeksa pa `storage.get()`.
 - [x] 4. `Filter(pred)` — propušta samo `Tri::True`.
 - [x] 5. `Project(columnPositions)`.
-- [ ] 6. `NestedLoopJoin(left, right, onPred)` — za svaki lijevi red ponovno otvara desnu stranu; red je konkatenacija; zadržava samo `True` (NULL ključ se nikad ne spaja).
+- [x] 6. `NestedLoopJoin(left, right, onPred)` — za svaki lijevi red ponovno otvara desnu stranu; red je konkatenacija; zadržava samo `True` (NULL ključ se nikad ne spaja).
 - [x] 7. Evaluator izraza nad `Row` po pozicijama (bez traženja po imenu).
 
 ### 9b. Planer

@@ -1,5 +1,6 @@
 #include "executor/operators.h"
 
+#include <iterator>
 #include <span>
 #include <string>
 #include <utility>
@@ -93,6 +94,83 @@ std::optional<Row> Project::next() {
 void Project::close() {
     open_ = false;
     child_->close();
+}
+
+// ---------------------------------------------------------------------------
+// NestedLoopJoin
+// ---------------------------------------------------------------------------
+
+NestedLoopJoin::NestedLoopJoin(OperatorPtr left, OperatorPtr right,
+                               std::vector<const bound::BoundExpr*> conjuncts,
+                               planner::SlotLayout layout, std::unique_ptr<OuterRowRef> outer)
+    : left_(std::move(left)), right_(std::move(right)), conjuncts_(std::move(conjuncts)),
+      layout_(std::move(layout)), outer_(std::move(outer)) {
+    if (!left_ || !right_) {
+        throw errors::internal("executor: NestedLoopJoin without child");
+    }
+    for (const bound::BoundExpr* c : conjuncts_) {
+        if (c == nullptr) {
+            throw errors::internal("executor: NestedLoopJoin with null conjunct");
+        }
+    }
+}
+
+void NestedLoopJoin::open() {
+    // Ponovni open bez close(): prvo se počisti prethodno stanje.
+    close();
+    left_->open();
+    open_ = true;
+}
+
+std::optional<Row> NestedLoopJoin::next() {
+    if (!open_) {
+        throw errors::internal("executor: NestedLoopJoin::next() called before open()");
+    }
+    const std::span<const bound::BoundExpr* const> cs(conjuncts_);
+    for (;;) {
+        if (!currentLeft_) {
+            currentLeft_ = left_->next();
+            if (!currentLeft_) {
+                // Lijeva strana je gotova; desna se za prazan lijevi ulaz nikad ne otvara.
+                return std::nullopt;
+            }
+            if (outer_) {
+                outer_->row = &*currentLeft_;
+            }
+            right_->open();
+            rightOpen_ = true;
+        }
+        while (std::optional<Row> r = right_->next()) {
+            // Lijevi red se kopira jednom po paru, desni se premješta iza njega.
+            Row joined;
+            joined.reserve(currentLeft_->size() + r->size());
+            joined.insert(joined.end(), currentLeft_->begin(), currentLeft_->end());
+            joined.insert(joined.end(), std::make_move_iterator(r->begin()),
+                          std::make_move_iterator(r->end()));
+            if (isTrue(evalConjunction(cs, joined, layout_))) {
+                return joined;
+            }
+        }
+        right_->close();
+        rightOpen_ = false;
+        currentLeft_.reset();
+        if (outer_) {
+            outer_->row = nullptr;
+        }
+    }
+}
+
+void NestedLoopJoin::close() {
+    open_ = false;
+    if (rightOpen_) {
+        rightOpen_ = false;
+        right_->close();
+    }
+    currentLeft_.reset();
+    if (outer_) {
+        outer_->row = nullptr;
+    }
+    left_->close();
 }
 
 } // namespace lusql::executor

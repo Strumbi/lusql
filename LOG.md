@@ -1386,3 +1386,45 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
   - Redoslijed redaka u joinu ovisit će o planu, pa će se „identični rezultati s indeksom i bez" (§8) za join provjeravati kao **isti multiskup**, a za jednu tablicu i kao isti redoslijed (indeks vraća RID-ove uzlazno, kao i SeqScan). Dolazi s K2 i K3.
 
 ---
+
+## 2026-12-07 — Faza 9, komad K2: IndexScan i NestedLoopJoin (koraci 9a.3 i 9a.6)
+
+- **Što je napravljeno:**
+  - Implementiran je K2 faze 9 — `IndexScan` (9a.3) i `NestedLoopJoin` (9a.6). **Odjeljak 9a je time kompletan (svih 7 koraka).**
+  - Izmijenjeno:
+    - `src/executor/scan.{h,cpp}` — dodani `struct IndexRange{lo, hi, loIncl, hiIncl}` i `IndexScan` (nasljeđuje `RowSource`), s tvornicama `eq`, `range` i `param` te privatnim `enum class Mode{Eq, Range, Param}`.
+    - `src/executor/operator.h` — dodan `struct OuterRowRef { const Row* row = nullptr; }`.
+    - `src/executor/operators.{h,cpp}` — dodan `NestedLoopJoin`.
+    - `tests/CMakeLists.txt` — `index/index.h` dodan u `-DALLOWED=` za `executor_deps` **i** `executor_deps_selftest`; dodana dva nova test `.cpp`.
+    - `tests/unit/executor_test_util.h` — dodani `drainItems()` i `scanWhere()`.
+  - Novo: `tests/unit/executor_index_scan_test.cpp`, `tests/unit/executor_join_test.cpp`. Root `CMakeLists.txt` nije mijenjan (nema novih `.cpp` u `lusql_core`).
+- **Ključne odluke i zašto:**
+  1. **Ovisnost executora o `index/index.h` je namjerno dopuštena.** `IndexScan` preko `const Index&` koju vraća `StorageEngine::index()` zove virtualne metode `lookup`, `range` i `supportsRange`, a za poziv virtualne metode C++ treba potpunu definiciju klase. `storage_engine.h` ima samo forward deklaraciju `class Index;`, pa zaobilaznog puta nema. Odluku je donio korisnik, između dvije ponuđene opcije. Presudio je **postojeći, ranije dokumentirani ugovor**: komentar uz `index()` u `src/storage/storage_engine.h` već glasi „Read-only pristup **za IndexScan**. Referenca vrijedi do `dropIndex`/`dropTable` te tablice; pozivatelj odmah kopira rezultat `lookup`/`range` (`vector<RID>`)." Pravilo `executor_deps` iz K1 bilo je dakle preusko, jer `IndexScan` tada još nije postojao. `index/index.h` je čisto sučelje i ovisi samo o `common/rid.h`, `lusql/type.h` i `lusql/value.h`, bez implementacije i bez obrnute ovisnosti.
+     - **Odbačena alternativa:** proširiti `StorageEngine` s `indexLookup`/`indexRange`/`indexSupportsRange`. Bilo bi čišće enkapsulirano, ali bi apstraktno sučelje dobilo tri metode koje mora implementirati i `PersistentStorage` u fazi 11, a `index()` bi postao gotovo suvišan.
+  2. **Samo `src/executor/scan.cpp` uključuje `index/index.h`.** `scan.h` ga ne treba, jer `const Index&` postoji samo lokalno u `open()`. Provjereno grepom.
+  3. **`IndexScan::open()` odmah kopira `vector<RID>`.** To je provedba ugovora: referenca na `Index` vrijedi samo do `dropIndex`/`dropTable`. Posljedica je zaključana testom `DropIndexAfterOpenStillIterates` — iteracija radi i nakon što je indeks uklonjen.
+  4. **RID-ovi se ne sortiraju u executoru**, nego se oslanjamo na ugovor indeksa da su uzlazni. Zato `IndexScan` i `SeqScan + Filter` za isti predikat daju iste retke **istim redoslijedom**, što §8 i traži.
+  5. **Greške se bacaju u `open()`, ne u konstruktoru.** Nepostojeći indeks ili tablica daju storageov `internal` tek pri otvaranju. Raspon nad indeksom bez podrške za raspon (hash) daje `internal("executor: index NAME does not support range scan")`.
+  6. **NULL i NaN ključ u Param načinu ne dohvaćaju ništa.** Pomoćna `isUnmatchableKey(v)` vraća true za `isNull(v)` i za NaN (`std::isnan`); `open()` tada postavlja prazan rezultat i **ne poziva** ni `storage.index()` ni `lookup`. Redoslijed provjera je bitan: najprije `outer.row` i pozicija (koje bacaju `internal`), pa tek onda ključ. Time „NULL ključ se nikad ne spaja" vrijedi i kad join koristi parametrizirani index lookup.
+  7. **Tvornice umjesto javnog konstruktora.** Konstruktor je privatan, pa `eq`/`range`/`param` koriste `unique_ptr(new ...)`. NULL u `eq` ili `range` prosljeđuje se indeksu, koji vraća `{}`; ključ krivog tipa daje `internal("index: key type mismatch…")` iz samog indeksa.
+  8. **`OuterRowRef` je kanal za parametrizirani lookup**, a živi u `executor/operator.h` jer ga dijele `scan.h` (IndexScan) i `operators.h` (NestedLoopJoin). Operatorsko sučelje ostaje čisto `open/next/close`: join prije svakog `right->open()` postavi `outer->row`, a `IndexScan` ključ čita u `open()`.
+  9. **`NestedLoopJoin::outerRef()` getter** je dodatak planu: `unique_ptr<OuterRowRef>` se premješta u join, pa bi builder u K3 inače morao zapamtiti adresu prije premještanja. Oba načina rade.
+  10. **`outer->row` se vraća na `nullptr` i između lijevih redaka**, ne samo u `close()`. To je strože od plana: parametarski scan ne može pročitati zastarjeli red.
+  11. **Desna strana se otvara lijeno**, tek kad stigne prvi lijevi red. Za praznu lijevu stranu desna se **nikad** ne otvara; zaključano testom s brojačem poziva `open()`.
+  12. **`open()` najprije poziva `close()`**, pa dvostruki `open()` kreće ispočetka. Zato `left->close()` može biti pozvan i prije prvog `left->open()`, što je dopušteno jer je `close()` po ugovoru idempotentan.
+  13. **Konkatenacija retka:** lijevi red se kopira jednom po kandidatskom paru, desni se premješta (`make_move_iterator`). Predikat se računa nad spojenim retkom preko `evalConjunction` i `isTrue` — dakle **samo `True` prolazi**, `Unknown` i `False` odbacuju par.
+- **Testovi:**
+  - `ctest` 610 → **725**, svih 725 prolazi, build bez ijednog upozorenja. Novo: 115 instanci, od kojih 107 prolazi, a **8 je namjerno preskočeno** (range testovi nemaju smisla za HASH indeks, a test „range nad HASH-om baca" nema smisla za BTREE).
+  - Novo: `tests/unit/executor_index_scan_test.cpp` (38 parametriziranih testova × HASH/BTREE, plus `IndexScanBackfill`) i `tests/unit/executor_join_test.cpp` (32 `JoinTest` testa i 6 instanci `JoinIndexIntegration`).
+  - IndexScan pokriva: Eq preko HASH i BTREE s ključevima INTEGER, TEXT i DOUBLE; sve kombinacije granica raspona (`[lo,hi]`, `[lo,hi)`, `(lo,hi]`, `(lo,hi)`, samo `lo`, samo `hi`, bez granica); `lo > hi` i `lo == hi` s isključivom granicom daju 0 redaka; raspon nad HASH-om baca; **istost s `SeqScan + Filter` po retcima i redoslijedu, uključujući RID-ove**, i nakon brisanja iz sredine i nakon `UPDATE`-a koji seli red; `UPDATE` ključa na NULL miče red iz indeksa; retci s NULL ključem nikad se ne pojavljuju u rasponu bez granica; Param s NULL i NaN ključem daje 0 redaka; ponovno otvaranje s promijenjenim vanjskim retkom čita novi ključ; nepostojeći indeks i tablica bacaju na `open()`, ne na konstrukciji; `dropIndex` nakon `open()` ne prekida iteraciju.
+  - Join pokriva: duplikate s obje strane, NULL ključ lijevo, desno i s obje strane, praznu lijevu stranu (0 poziva `open()` desne), praznu desnu stranu, desna se otvara i zatvara točno jednom po lijevom retku (brojač), kartezijev produkt bez konjunkata, konkatenaciju širine `wL+wR`, kratki red nakon `ADD COLUMN` daje NULL u desnom dijelu, ponovno otvaranje u tri oblika, `OuterRowRef` jednak trenutnom lijevom retku i `nullptr` nakon iscrpljenja, konjunkt koji daje Unknown i onaj koji daje False odbacuju par, troslojni join `(A ⋈ B) ⋈ C`.
+  - **Integracijski dokaz za §8:** `NestedLoopJoin(SeqScan, IndexScan::param)` daje jednak rezultat, uključujući redoslijed, kao `NestedLoopJoin(SeqScan, SeqScan)` s istim `ON` predikatom — i uz NULL ključeve i uz duplikate s obje strane, te nakon brisanja i `UPDATE`-a.
+- **Otvoreno / sljedeće:**
+  - **Nije pokriveno:** `IndexScan::eq` s ključem krivog tipa kroz sam operator (indeks baca `internal`, ali to nije provjereno kroz `IndexScan`).
+  - **Zamka za buduće testove:** `Value::operator==` tretira `NaN != NaN`, pa se retci s NaN ne smiju uspoređivati preko `ScanItem`. Dva testa su zbog toga prvo pala; nije bug u kodu.
+  - **Napomena za K3 (planer):** planer **ne smije** slati NULL ključ u `eq` ni u `range`, niti planirati `IS NULL` preko indeksa. `IndexScan` to ne bi srušio (vratio bi 0 redaka), ali za `IS NULL` bi rezultat bio **pogrešan**, jer NULL vrijednosti uopće nisu u indeksu.
+  - Slijede **K3** (planer i ispis plana, 9b.1–9b.5) i **K4** (DML/DDL izvršavanje, 9c.1–9c.3).
+  - **Preduvjet P0 prije K3** i dalje stoji: `StorageEngine` nema broj živih redaka, a heuristika redoslijeda joina (9b.3) ga treba; planirano je dodati `rowCount(TableId)`.
+  - **Mjerni gate „testovi pokrenuti" pao je jednom u ovom koraku, i to kao lažni pozitiv.** Poziv je bio čista git provjera commita K1, u kojoj testovi nemaju smisla, ali izuzeće `samo_git_provjera` nije priznato jer naredba za provjeru `Co-Authored-By` retka sadrži `tail` i `cat -A`, a popis bezopasnih naredbi priznaje samo `echo`, `true`, `false` i `:`. Uzrok je formulacija u promptu orkestratora, ne propust agenta. Kandidat za `/uci`: proširiti popis na read-only ljuskine alate (`cat`, `tail`, `head`, `grep`, `diff`).
+
+---

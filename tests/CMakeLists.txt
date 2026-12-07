@@ -26,6 +26,8 @@ add_executable(lusql_tests
   unit/error_test.cpp
   unit/executor_eval_test.cpp
   unit/executor_operator_test.cpp
+  unit/executor_index_scan_test.cpp
+  unit/executor_join_test.cpp
   unit/btree_index_test.cpp
   unit/hash_index_test.cpp
   unit/value_key_test.cpp
@@ -105,12 +107,14 @@ add_test(NAME analyzer_deps
           "-DALLOWED_PREFIXES=analyzer/|common/|lusql/|catalog/"
           -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
 
-# Faza 9: executor smije ovisiti samo o bound stablu, shemi, StorageEngine sučelju i layoutu
-# slotova — nikad o InMemoryStorage, index/, sql/ ni engine/ (executor radi preko apstrakcije).
+# Faza 9: executor smije ovisiti samo o bound stablu, shemi, StorageEngine sučelju, layoutu
+# slotova i index/index.h — nikad o InMemoryStorage, sql/ ni engine/ (executor radi preko apstrakcije).
+# index/index.h je dopušten jer IndexScan zove virtualne metode (lookup/range/supportsRange) preko
+# const Index& koju vraća StorageEngine::index(); to je čisto sučelje bez obrnute ovisnosti.
 add_test(NAME executor_deps
   COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/executor
           -DMODULE=executor
-          "-DALLOWED=analyzer/bound.h|catalog/schema.h|storage/storage_engine.h|planner/slot_layout.h"
+          "-DALLOWED=analyzer/bound.h|catalog/schema.h|storage/storage_engine.h|planner/slot_layout.h|index/index.h"
           "-DALLOWED_PREFIXES=executor/|common/|lusql/"
           -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
 
@@ -119,7 +123,7 @@ add_test(NAME executor_deps
 add_test(NAME executor_deps_selftest
   COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/deps/executor_bad
           -DMODULE=executor
-          "-DALLOWED=analyzer/bound.h|catalog/schema.h|storage/storage_engine.h|planner/slot_layout.h"
+          "-DALLOWED=analyzer/bound.h|catalog/schema.h|storage/storage_engine.h|planner/slot_layout.h|index/index.h"
           "-DALLOWED_PREFIXES=executor/|common/|lusql/"
           -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
 set_tests_properties(executor_deps_selftest PROPERTIES
