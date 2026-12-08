@@ -23,6 +23,9 @@ add_executable(lusql_tests
   unit/catalog_test.cpp
   unit/catalog_validation_test.cpp
   unit/compare_test.cpp
+  unit/ddl_test.cpp
+  unit/dml_atomicity_test.cpp
+  unit/dml_test.cpp
   unit/error_test.cpp
   unit/executor_eval_test.cpp
   unit/executor_operator_test.cpp
@@ -39,6 +42,7 @@ add_executable(lusql_tests
   unit/in_memory_storage_test.cpp
   unit/index_property_test.cpp
   unit/parser_test.cpp
+  unit/pipeline_e2e_test.cpp
   unit/rid_test.cpp
   unit/schema_test.cpp
   unit/script_test.cpp

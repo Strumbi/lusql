@@ -216,9 +216,9 @@ lusql/
 
 ### 9c. DML i DDL izvršavanje
 
-- [ ] 1. **Validate-then-apply**: `UPDATE`/`DELETE` prvo prikupe sve `(RID, novi red)` parove (materijalizacija — rješava i Halloween problem), tek onda primjenjuju. `INSERT` s više redaka prvo validira i izgradi sve redove pa ih tek onda upisuje.
-- [ ] 2. Vraća točan broj promijenjenih redaka.
-- [ ] 3. DDL atoman: validira se kompletno prije bilo kakve promjene catalog/storagea.
+- [x] 1. **Validate-then-apply**: `UPDATE`/`DELETE` prvo prikupe sve `(RID, novi red)` parove (materijalizacija — rješava i Halloween problem), tek onda primjenjuju. `INSERT` s više redaka prvo validira i izgradi sve redove pa ih tek onda upisuje.
+- [x] 2. Vraća točan broj promijenjenih redaka.
+- [x] 3. DDL atoman: validira se kompletno prije bilo kakve promjene catalog/storagea.
 
 **Testovi:** svaki operator zasebno; re-open; join s NULL ključevima i višestrukim podudaranjima; identični rezultati s indeksom i bez (§8); plan za upite iz fixturea.
 **Prijenos iz faze 8:** end-to-end dokaz da neuspjela naredba ne pročita nijedan red i ne promijeni nijedan redak, te da `Engine::execute` ne kešira planove. Oboje je nedokazivo prije executora; faza 8 ima samo strukturni dokaz (ctest `analyzer_deps` i `BinderDoesNotMutateCatalog`).
