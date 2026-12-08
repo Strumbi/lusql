@@ -23,7 +23,18 @@ add_executable(lusql_tests
   unit/catalog_test.cpp
   unit/catalog_validation_test.cpp
   unit/compare_test.cpp
+  unit/ddl_test.cpp
+  unit/dml_atomicity_test.cpp
+  unit/dml_test.cpp
   unit/error_test.cpp
+  unit/executor_eval_test.cpp
+  unit/executor_operator_test.cpp
+  unit/executor_index_scan_test.cpp
+  unit/executor_join_test.cpp
+  unit/executor_index_key_guard_test.cpp
+  unit/planner_test.cpp
+  unit/plan_printer_test.cpp
+  unit/select_test.cpp
   unit/btree_index_test.cpp
   unit/hash_index_test.cpp
   unit/value_key_test.cpp
@@ -31,6 +42,7 @@ add_executable(lusql_tests
   unit/in_memory_storage_test.cpp
   unit/index_property_test.cpp
   unit/parser_test.cpp
+  unit/pipeline_e2e_test.cpp
   unit/rid_test.cpp
   unit/schema_test.cpp
   unit/script_test.cpp
@@ -102,3 +114,50 @@ add_test(NAME analyzer_deps
           "-DALLOWED=sql/ast.h"
           "-DALLOWED_PREFIXES=analyzer/|common/|lusql/|catalog/"
           -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+
+# Faza 9: executor smije ovisiti samo o bound stablu, shemi, StorageEngine sučelju, layoutu
+# slotova i index/index.h — nikad o InMemoryStorage, sql/ ni engine/ (executor radi preko apstrakcije).
+# index/index.h je dopušten jer IndexScan zove virtualne metode (lookup/range/supportsRange) preko
+# const Index& koju vraća StorageEngine::index(); to je čisto sučelje bez obrnute ovisnosti.
+# planner/plan.h je dopušten (9b) jer executor/build.cpp prevodi stablo plana u operatore:
+# smjer Planner -> Executor je arhitektura iz CLAUDE.md. planner/planner.h ostaje zabranjen —
+# executor izvršava planove, ne gradi ih.
+add_test(NAME executor_deps
+  COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/executor
+          -DMODULE=executor
+          "-DALLOWED=analyzer/bound.h|catalog/schema.h|storage/storage_engine.h|planner/slot_layout.h|planner/plan.h|index/index.h"
+          "-DALLOWED_PREFIXES=executor/|common/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+
+# Dokaz da executor_deps može pasti: ista skripta nad trajnim fixtureom s 3 nedopuštena includea
+# (tests/fixtures/deps/executor_bad/bad.h, ne kompajlira se). Test je zelen samo ako skripta pada.
+# ALLOWED mora biti identičan onom u executor_deps.
+add_test(NAME executor_deps_selftest
+  COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/deps/executor_bad
+          -DMODULE=executor
+          "-DALLOWED=analyzer/bound.h|catalog/schema.h|storage/storage_engine.h|planner/slot_layout.h|planner/plan.h|index/index.h"
+          "-DALLOWED_PREFIXES=executor/|common/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+set_tests_properties(executor_deps_selftest PROPERTIES
+  PASS_REGULAR_EXPRESSION "executor krši ovisnosti: 3 nedopuštenih includea")
+
+# Faza 9b: planer smije ovisiti samo o bound stablu, shemi, planner/, common/ i lusql/ —
+# nikad o storage/, index/, executor/, sql/, engine/ ni catalog/catalog.h. Brojeve redaka prima
+# kao ulaz (executor::rowCountsOf), pa ne treba storage.
+add_test(NAME planner_deps
+  COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/planner
+          -DMODULE=planner
+          "-DALLOWED=analyzer/bound.h|catalog/schema.h"
+          "-DALLOWED_PREFIXES=planner/|common/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+
+# Dokaz da planner_deps može pasti (tests/fixtures/deps/planner_bad/bad.h, 3 nedopuštena includea).
+# ALLOWED mora biti identičan onom u planner_deps.
+add_test(NAME planner_deps_selftest
+  COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/deps/planner_bad
+          -DMODULE=planner
+          "-DALLOWED=analyzer/bound.h|catalog/schema.h"
+          "-DALLOWED_PREFIXES=planner/|common/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+set_tests_properties(planner_deps_selftest PROPERTIES
+  PASS_REGULAR_EXPRESSION "planner krši ovisnosti: 3 nedopuštenih includea")

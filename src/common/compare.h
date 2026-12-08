@@ -29,6 +29,11 @@ bool comparable(Type l, Type r) noexcept;
 // NULL je dopušten svugdje; to provjerava pozivatelj (NULL nema tip).
 bool assignable(Type column, Type value) noexcept;
 
+// Smije li vrijednost biti ključ indeksa: nije NULL i nije NaN. NULL i NaN se ne upisuju u
+// indeks i nikad se ne spajaju (compare(x, Eq, NULL/NaN) nikad nije True). Koriste ga planer
+// (odabir pristupa, provjera u konstruktoru ScanPlan) i IndexScan (parametrizirani ključ).
+bool isIndexableKey(const Value& v) noexcept;
+
 // "=", "<>", "<", "<=", ">", ">=".
 std::string_view cmpOpSymbol(CmpOp op) noexcept;
 

@@ -194,31 +194,31 @@ lusql/
 
 ### 9a. Operatori (Volcano model)
 
-- [ ] 1. Sučelje `Operator { open(); optional<Row> next(); close(); }` — **ponovno otvorivo** (`open()` nakon `close()` kreće ispočetka).
-- [ ] 2. `SeqScan(table)` — preko `storage.scan()`.
-- [ ] 3. `IndexScan(table, index, eq | range)` — dohvaća RID-ove iz indeksa pa `storage.get()`.
-- [ ] 4. `Filter(pred)` — propušta samo `Tri::True`.
-- [ ] 5. `Project(columnPositions)`.
-- [ ] 6. `NestedLoopJoin(left, right, onPred)` — za svaki lijevi red ponovno otvara desnu stranu; red je konkatenacija; zadržava samo `True` (NULL ključ se nikad ne spaja).
-- [ ] 7. Evaluator izraza nad `Row` po pozicijama (bez traženja po imenu).
+- [x] 1. Sučelje `Operator { open(); optional<Row> next(); close(); }` — **ponovno otvorivo** (`open()` nakon `close()` kreće ispočetka).
+- [x] 2. `SeqScan(table)` — preko `storage.scan()`.
+- [x] 3. `IndexScan(table, index, eq | range)` — dohvaća RID-ove iz indeksa pa `storage.get()`.
+- [x] 4. `Filter(pred)` — propušta samo `Tri::True`.
+- [x] 5. `Project(columnPositions)`.
+- [x] 6. `NestedLoopJoin(left, right, onPred)` — za svaki lijevi red ponovno otvara desnu stranu; red je konkatenacija; zadržava samo `True` (NULL ključ se nikad ne spaja).
+- [x] 7. Evaluator izraza nad `Row` po pozicijama (bez traženja po imenu).
 
 ### 9b. Planer
 
-- [ ] 1. Razdvojiti `WHERE` na konjunkte (`AND`) i dodijeliti ih tablicama (push-down filtera na scan).
-- [ ] 2. **Odabir pristupa** za svaku tablicu:
+- [x] 1. Razdvojiti `WHERE` na konjunkte (`AND`) i dodijeliti ih tablicama (push-down filtera na scan).
+- [x] 2. **Odabir pristupa** za svaku tablicu:
    - `col = literal` + bilo koji indeks → `IndexScan` (eq)
    - `col < > <= >= / BETWEEN` + BTREE → `IndexScan` (range)
    - inače `SeqScan + Filter`
    - preostali konjunkti ostaju u `Filter` iznad scana.
-- [ ] 3. **Redoslijed joina (heuristika):** tablica koja ima indeks na stupcu iz `ON` uvjeta ide na unutarnju (desnu) stranu i koristi `IndexScan` s ključem iz lijevog reda (parametrizirani index lookup); inače manja tablica (po broju redaka) ide unutra.
-- [ ] 4. Budući da redoslijed tablica u planu može odstupati od `FROM`, `Project` na kraju mapira stupce prema originalnom upitu → rezultat ne ovisi o redoslijedu u `FROM/JOIN`.
-- [ ] 5. Ispis plana kao stablo (`├─ └─`) u formatu iz §6, npr. `IndexScan(users, idx_users_id, id = 1000)`, `SeqScan(users) + Filter`.
+- [x] 3. **Redoslijed joina (heuristika):** tablica koja ima indeks na stupcu iz `ON` uvjeta ide na unutarnju (desnu) stranu i koristi `IndexScan` s ključem iz lijevog reda (parametrizirani index lookup); inače manja tablica (po broju redaka) ide unutra.
+- [x] 4. Budući da redoslijed tablica u planu može odstupati od `FROM`, `Project` na kraju mapira stupce prema originalnom upitu → rezultat ne ovisi o redoslijedu u `FROM/JOIN`.
+- [x] 5. Ispis plana kao stablo (`├─ └─`) u formatu iz §6, npr. `IndexScan(users, idx_users_id, id = 1000)`, `SeqScan(users) + Filter`.
 
 ### 9c. DML i DDL izvršavanje
 
-- [ ] 1. **Validate-then-apply**: `UPDATE`/`DELETE` prvo prikupe sve `(RID, novi red)` parove (materijalizacija — rješava i Halloween problem), tek onda primjenjuju. `INSERT` s više redaka prvo validira i izgradi sve redove pa ih tek onda upisuje.
-- [ ] 2. Vraća točan broj promijenjenih redaka.
-- [ ] 3. DDL atoman: validira se kompletno prije bilo kakve promjene catalog/storagea.
+- [x] 1. **Validate-then-apply**: `UPDATE`/`DELETE` prvo prikupe sve `(RID, novi red)` parove (materijalizacija — rješava i Halloween problem), tek onda primjenjuju. `INSERT` s više redaka prvo validira i izgradi sve redove pa ih tek onda upisuje.
+- [x] 2. Vraća točan broj promijenjenih redaka.
+- [x] 3. DDL atoman: validira se kompletno prije bilo kakve promjene catalog/storagea.
 
 **Testovi:** svaki operator zasebno; re-open; join s NULL ključevima i višestrukim podudaranjima; identični rezultati s indeksom i bez (§8); plan za upite iz fixturea.
 **Prijenos iz faze 8:** end-to-end dokaz da neuspjela naredba ne pročita nijedan red i ne promijeni nijedan redak, te da `Engine::execute` ne kešira planove. Oboje je nedokazivo prije executora; faza 8 ima samo strukturni dokaz (ctest `analyzer_deps` i `BinderDoesNotMutateCatalog`).

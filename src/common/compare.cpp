@@ -1,5 +1,6 @@
 #include "common/compare.h"
 
+#include <cmath>
 #include <compare>
 #include <string>
 #include <variant>
@@ -74,6 +75,14 @@ Tri compare(const Value& l, CmpOp op, const Value& r) {
         break;
     }
     return applyOp(ord, op);
+}
+
+bool isIndexableKey(const Value& v) noexcept {
+    if (isNull(v)) {
+        return false;
+    }
+    const double* d = std::get_if<double>(&v);
+    return d == nullptr || !std::isnan(*d);
 }
 
 std::string_view cmpOpSymbol(CmpOp op) noexcept {

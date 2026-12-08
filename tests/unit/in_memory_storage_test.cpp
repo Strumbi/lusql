@@ -5,8 +5,10 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -504,6 +506,117 @@ TEST_F(InMemoryStorageTest, ManyRowsWithDeletes) {
         ++expected;
     }
     EXPECT_EQ(items.size(), expected);
+}
+
+// ---------------- rowCount (preduvjet P0 za fazu 9b) ----------------
+
+TEST_F(InMemoryStorageTest, RowCountEmptyThenInserts) {
+    s.createTable(kT, {Type::Integer});
+    EXPECT_EQ(s.rowCount(kT), 0u);
+    for (std::int64_t i = 0; i < 5; ++i) {
+        s.insert(kT, intRow(i));
+        EXPECT_EQ(s.rowCount(kT), static_cast<std::size_t>(i + 1));
+    }
+}
+
+TEST_F(InMemoryStorageTest, RowCountRemoveDecrementsAndDoubleRemoveKeepsCount) {
+    s.createTable(kT, {Type::Integer});
+    RID a = s.insert(kT, intRow(1));
+    s.insert(kT, intRow(2));
+    s.insert(kT, intRow(3));
+    s.remove(kT, a);
+    EXPECT_EQ(s.rowCount(kT), 2u);
+    EXPECT_ANY_THROW(s.remove(kT, a));
+    EXPECT_EQ(s.rowCount(kT), 2u);
+}
+
+TEST_F(InMemoryStorageTest, RowCountUnchangedByUpdateEvenWhenRowGrows) {
+    s.createTable(kT, {Type::Integer, Type::Text});
+    RID a = s.insert(kT, Row{makeInt(1), makeText("x")});
+    s.insert(kT, Row{makeInt(2), makeText("y")});
+    s.update(kT, a, Row{makeInt(1), makeText(std::string(5000, 'z'))});
+    EXPECT_EQ(s.rowCount(kT), 2u);
+    EXPECT_EQ(s.get(kT, a)[1], makeText(std::string(5000, 'z')));
+    s.update(kT, a, Row{makeInt(1), makeText("")});
+    EXPECT_EQ(s.rowCount(kT), 2u);
+    EXPECT_EQ(drain(s, kT).size(), 2u);
+}
+
+TEST_F(InMemoryStorageTest, RowCountUnchangedByAddColumnAndShortRows) {
+    s.createTable(kT, {Type::Integer});
+    s.insert(kT, intRow(1));
+    s.insert(kT, intRow(2));
+    s.addColumn(kT, Type::Text);
+    EXPECT_EQ(s.rowCount(kT), 2u);
+    // Novi red pune novu shemu, stari su kraci od sheme.
+    s.insert(kT, Row{makeInt(3), makeText("a")});
+    EXPECT_EQ(s.rowCount(kT), 3u);
+    EXPECT_EQ(drain(s, kT).size(), 3u);
+}
+
+TEST_F(InMemoryStorageTest, RowCountUnknownIdsThrowExactMessage) {
+    s.createTable(kT, {Type::Integer});
+    auto expectMsg = [&](TableId id) {
+        try {
+            s.rowCount(id);
+            FAIL() << "ocekivana iznimka za id " << id;
+        } catch (const InternalError& e) {
+            EXPECT_EQ(std::string(e.what()),
+                      "internal error: storage: unknown table id " + std::to_string(id));
+        }
+    };
+    expectMsg(99);
+    expectMsg(0); // kInvalidTableId
+    s.dropTable(kT);
+    expectMsg(kT);
+}
+
+TEST_F(InMemoryStorageTest, RowCountFailedInsertDoesNotChangeCount) {
+    s.createTable(kT, {Type::Integer, Type::Text});
+    s.insert(kT, Row{makeInt(1), makeText("a")});
+    EXPECT_ANY_THROW(s.insert(kT, Row{makeInt(2)}));                       // kriva širina
+    EXPECT_ANY_THROW(s.insert(kT, Row{makeText("x"), makeText("y")}));     // kriv tip
+    EXPECT_ANY_THROW(s.insert(kT, Row{makeInt(1), makeText("a"), kNull})); // preširok
+    EXPECT_EQ(s.rowCount(kT), 1u);
+    EXPECT_EQ(drain(s, kT).size(), 1u);
+}
+
+TEST_F(InMemoryStorageTest, RowCountCreateIndexOverDeletedRowsKeepsCount) {
+    s.createTable(kT, {Type::Integer});
+    std::vector<RID> rids;
+    for (std::int64_t i = 0; i < 6; ++i)
+        rids.push_back(s.insert(kT, intRow(i)));
+    s.remove(kT, rids[1]);
+    s.remove(kT, rids[4]);
+    ASSERT_EQ(s.rowCount(kT), 4u);
+    s.createIndex(kT, "i1", 0, IndexKind::Hash);
+    EXPECT_EQ(s.rowCount(kT), 4u);
+    s.createIndex(kT, "i2", 0, IndexKind::BTree);
+    EXPECT_EQ(s.rowCount(kT), 4u);
+    EXPECT_EQ(drain(s, kT).size(), 4u);
+}
+
+TEST_F(InMemoryStorageTest, RowCountEqualsScanSizeOnDeterministicRandomWorkload) {
+    s.createTable(kT, {Type::Integer, Type::Text});
+    s.createIndex(kT, "i1", 0, IndexKind::Hash);
+    std::mt19937 rng{42};
+    std::vector<RID> live;
+    for (int step = 0; step < 600; ++step) {
+        const unsigned op = rng() % 3;
+        const auto k = static_cast<std::int64_t>(rng() % 20);
+        if (op == 0 || live.empty()) {
+            live.push_back(s.insert(kT, Row{makeInt(k), makeText(std::string(rng() % 300, 'q'))}));
+        } else if (op == 1) {
+            const std::size_t j = rng() % live.size();
+            s.update(kT, live[j], Row{makeInt(k), makeText(std::string(rng() % 3000, 'u'))});
+        } else {
+            const std::size_t j = rng() % live.size();
+            s.remove(kT, live[j]);
+            live.erase(live.begin() + static_cast<std::ptrdiff_t>(j));
+        }
+        ASSERT_EQ(s.rowCount(kT), live.size()) << "korak " << step;
+        ASSERT_EQ(drain(s, kT).size(), s.rowCount(kT)) << "korak " << step;
+    }
 }
 
 } // namespace

@@ -51,6 +51,8 @@ class FakeStorage final : public StorageEngine {
     Row get(TableId, RID rid) override { return rows_.at(rid.slot); }
     void update(TableId, RID rid, const Row& row) override { rows_.at(rid.slot) = row; }
     void remove(TableId, RID) override {}
+    // Najjednostavnije: remove je no-op, pa su svi spremljeni redovi živi.
+    std::size_t rowCount(TableId) override { return rows_.size(); }
     std::unique_ptr<RowIterator> scan(TableId) override {
         std::vector<ScanItem> items;
         for (std::size_t i = 0; i < rows_.size(); ++i) {
