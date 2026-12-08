@@ -47,7 +47,7 @@ class InMemoryStorage final : public StorageEngine {
             0; // jedinstven po createTable; iterator ga koristi za detekciju dropa
         std::vector<Type> types;
         std::vector<Slot> slots;
-        std::size_t liveRows = 0; // održavani brojač živih slotova (insert++, remove--)
+        std::size_t liveRows = 0;        // održavani brojač živih slotova (insert++, remove--)
         std::vector<IndexEntry> indexes; // redoslijed stvaranja
     };
 
