@@ -18,6 +18,8 @@ add_executable(lusql_tests
   unit/binder_rebind_test.cpp
   unit/binder_select_test.cpp
   unit/binder_types_test.cpp
+  unit/cli_format_test.cpp
+  unit/cli_repl_test.cpp
   unit/catalog_serialize_test.cpp
   unit/catalog_storage_index_test.cpp
   unit/catalog_test.cpp
@@ -60,7 +62,7 @@ add_executable(lusql_tests
   unit/value_test.cpp
 )
 target_include_directories(lusql_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(lusql_tests PRIVATE lusql::core lusql::warnings GTest::gtest_main)
+target_link_libraries(lusql_tests PRIVATE lusql::cli lusql::core lusql::warnings GTest::gtest_main)
 
 include(GoogleTest)
 gtest_discover_tests(lusql_tests)
@@ -71,6 +73,9 @@ set(LUSQL_GOLDEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/golden)
 add_dependencies(lusql_tests lusql)  # ctest zahtijeva izgradjenu lusql binarku
 add_test(NAME golden
   COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR})
+# Faza 10 (10.6): izlazni kodovi binarke (0 / 1 / 2) i --db.
+add_test(NAME cli_exit_codes
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli_exit_codes.sh $<TARGET_FILE:lusql>)
 add_custom_target(golden
   COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR}
   DEPENDS lusql USES_TERMINAL)

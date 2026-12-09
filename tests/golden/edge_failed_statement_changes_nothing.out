@@ -1,0 +1,51 @@
+OK
+3 rows affected
+OK
+error: type mismatch: cannot assign TEXT to INTEGER column id
+error: wrong number of values: expected 2, got 1
+error: type mismatch: cannot assign INTEGER to TEXT column v
+id | v
+---+--
+ 1 | a
+ 2 | b
+ 3 | c
+(3 rows)
+id | v
+---+--
+(0 rows)
+id | v
+---+--
+(0 rows)
+id | v
+---+--
+(0 rows)
+error: type mismatch: cannot assign TEXT to INTEGER column id
+id | v
+---+--
+ 1 | a
+ 2 | b
+ 3 | c
+(3 rows)
+id | v
+---+--
+ 1 | a
+(1 row)
+error: no such column: nope
+error: type mismatch: TEXT > INTEGER
+id | v
+---+--
+ 1 | a
+ 2 | b
+ 3 | c
+(3 rows)
+error: type mismatch: TEXT > INTEGER
+id | v
+---+--
+ 1 | a
+ 2 | b
+ 3 | c
+(3 rows)
+id | v
+---+--
+ 1 | a
+(1 row)

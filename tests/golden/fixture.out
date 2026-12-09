@@ -1,0 +1,51 @@
+OK
+OK
+OK
+4 rows affected
+3 rows affected
+4 rows affected
+name | age
+-----+----
+Cy   |  40
+(1 row)
+name
+----
+Ada
+Zoe
+(2 rows)
+name
+----
+Cy
+(1 row)
+name
+----
+Ben
+(1 row)
+id | name | age | city_id
+---+------+-----+--------
+(0 rows)
+u.name | c.name
+-------+-------
+Ada    | Zagreb
+Ben    | Zagreb
+Cy     | Split
+(3 rows)
+u.name | c.name | o.total
+-------+--------+--------
+Ada    | Zagreb |      50
+Ada    | Zagreb |      20
+Cy     | Split  |      99
+(3 rows)
+error: ambiguous column: name
+OK
+  id | name | age | city_id
+-----+------+-----+--------
+   1 | Ada  |  30 |      10
+   3 | Cy   |  40 |      20
+1000 | Zoe  |  30 |    NULL
+(3 rows)
+error: type mismatch: cannot assign TEXT to INTEGER column age
+id | age
+---+----
+ 1 |  30
+(1 row)
