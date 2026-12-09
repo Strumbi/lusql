@@ -1,0 +1,1 @@
+{"hook_event_name": "SubagentStop", "session_id": "FIXTURE-TEST", "agent_id": "ag-v7", "agent_type": "test-agent", "cwd": ".", "stop_hook_active": false, "agent_transcript_path": ".claude/hooks/tests/transcript-v7.jsonl", "last_assistant_message": ""}

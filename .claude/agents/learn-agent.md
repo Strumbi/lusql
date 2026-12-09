@@ -25,6 +25,15 @@ Niži prag proizvodi lekcije iz šuma: po fazi realno nastane 20–40 zapisa raz
 agenata, pa se dvije pojave lako dogode slučajno. Ako nema kandidata iznad praga, to je uredan
 ishod — reci da nema i stani. **Nikad ne izmišljaj lekciju da bi nešto predložio.**
 
+**`plan_step` je približan i to se ne popravlja** (izvještaj ga zato ispisuje kao `korak ~10.3`).
+Bilježi se kao prvi neoznačeni korak u `PLAN.md` u trenutku poziva, pa `commit-agent` nosi korak
+NAKON onoga koji je commitao, agent koji zatvara fazu nosi prvi korak sljedeće faze, a rad izvan
+plana (npr. na samim eval alatima) nosi korak koji s njim nema veze. Zato je „broj različitih
+koraka" donja granica, a ne činjenica: dvije pojave u istom stvarnom koraku mogu izgledati kao
+dva koraka i obrnuto. Kad je kandidat na samoj granici praga, provjeri `ts` i `segment` (segment
+je razmak između dva označena koraka i pouzdaniji je), a u izvještaju napiši da je brojanje
+približno.
+
 ## Razvrstavanje (obavezno za svaki kandidat)
 
 Prvo grepaj `.claude/agents/<agent>.md` i `CLAUDE.md`. Tri su mogućnosti:

@@ -20,7 +20,11 @@ import time
 # imati metu `touch`-a u files_written, pa im gate "područje" ondje daje lažni pad
 # (povijest se ne prepisuje — vidi LOG.md). files_mtime NIJE v1 polje files_touched,
 # koje je značilo čitanje i pisanje pomiješano.
-SCHEMA = 6
+# v7: `test_counts` više nije zadnje nego najveće NEFILTRIRANO pokretanje testova (zapis
+# 205 je nosio brojeve filtriranog podskupa iako je agent pokrenuo i puni ctest). Dodano je
+# polje files/shell_interpreter_suspect: naredbe koje skriptu daju interpreteru kroz stdin
+# (`python3 - <<EOF`), gdje se iz zapisa NE vidi piše li u datoteku — sumnja, ne činjenica.
+SCHEMA = 7
 
 PHASE_RE = re.compile(r"^## Faza (\d+)\s*[—-]\s*(.*)$")
 SUB_RE = re.compile(r"^### (\d+[a-z])\.")

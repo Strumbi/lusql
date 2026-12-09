@@ -1,0 +1,1 @@
+{"hook_event_name": "PreToolUse", "session_id": "FIXTURE-TEST", "agent_id": "ag-commit-001", "agent_type": "commit-agent", "cwd": ".", "tool_name": "Edit", "tool_input": {"file_path": ".claude/agent-memory/commit-agent/MEMORY.md", "old_string": "a", "new_string": "b"}}

@@ -1,0 +1,1 @@
+{"hook_event_name": "PreToolUse", "session_id": "FIXTURE-TEST", "agent_id": "ag-commit-001", "agent_type": "commit-agent", "cwd": ".", "tool_name": "Write", "tool_input": {"file_path": ".claude/agent-memory/commit-agent/feedback_message_accuracy.md", "content": "zapažanje"}}

@@ -48,7 +48,9 @@ Dvije vrste podataka, namjerno odvojene: **sirovi zapisi** su gitignorirani i ra
 Mjeri **transkript, ne izvještaj** — alate, pisane i čitane datoteke, bash naredbe, je li test stvarno
 pokrenut, brojeve iz `ctest` izlaza, build, odbijene dozvole, tokene i završni sud.
 
-**Shema zapisa je `v2`** (`SCHEMA` u `_hooklib.py`). Što se promijenilo naspram `v1`:
+**Shema zapisa je `v7`** (`SCHEMA` u `_hooklib.py`; obrazloženje po verzijama je u komentaru iznad
+konstante i u docstringu `eval_capture.py`). Povijesni zapisi ostaju u svojoj verziji i ne
+prepisuju se. Najvažnije promjene, od `v1` naovamo:
 
 - **`files_written` i `files_read`** zamjenjuju `files_touched`. Pisanje su alati `Write`, `Edit`,
   `MultiEdit`, `NotebookEdit`; čitanje `Read`, `NotebookRead`. Gateovi „područje", „memorija samo za
@@ -62,20 +64,37 @@ pokrenut, brojeve iz `ctest` izlaza, build, odbijene dozvole, tokene i završni 
   sadržaj datoteke, a ne naredba; tekst unutar njega ne smije okinuti gate.
 - **Alati se broje po `id`-u** `tool_use` bloka (`walk_blocks` ulazi i u ugniježđene kopije istog bloka).
 - **Prozor čitanja transkripta** je 1 MiB (bilo 256 KiB).
+- **`v3`:** `files_shell_written` (pisanje kroz shell, odvojeno od pisanja alatima), pa gate „pisanje
+  alatima" razlikuje „nije bilo" od „nije mjereno".
+- **`v4`:** `touch` i uređaji (`/dev/*`) izlaze iz `files_written`; `touch` ide u `files_mtime`, koje
+  gate ne ocjenjuje jer mijenja mtime, ne sadržaj.
+- **`v7`, pisanje kroz interpreter:** kao činjenica se bilježe `sed --in-place`, `perl -i`,
+  `python3 -c` s `open(…, 'w'|'a'|'x')` i `Path(…).write_text()`. `python3 -` i `python3 - <<EOF`
+  idu u polje **`shell_interpreter_suspect`** kao *sumnja*: tijelo skripte nije u zapisu, pa se ne
+  zna piše li. Sumnja se u izvještaju prikazuje kao „neocjenjivo" i **nikad ne obara gate**.
+  Regexi za interpretere primjenjuju se samo kad naredba doista zove interpreter (inače bi
+  `grep "open('x','w')"` bio zapisan kao pisanje). Allowlist filtara iz gatea „samo git provjera"
+  (`cat`, `head`, `tail`, `wc`, `cut`, `tr`, `grep`) nije proširen.
+- **`v7`, mjerodavno pokretanje testova:** `test_counts` je brojke iz *zadnjeg* pokretanja; sada je to
+  nefiltrirano pokretanje s najviše testova. (Povod: u koraku 10.3 zapis je nosio „54 prošlo, 2 palo"
+  iako je agent prije toga pokrenuo puni `ctest`, 1121 prolaz.) Promjena vrijedi od `v7`; na starijim
+  zapisima nema učinka.
 
 Četiri pravila koja se ne krše:
 
 1. **Nikad ne piše na stdout.** Da hook ispiše nalog „sad ocijeni", ocjenjivač bi okinuo isti hook →
    beskonačna petlja. Ocjenjivanje zato pokreću skillovi, nikad hookovi.
-2. **Uvijek izlazi s 0.** Izlaz 2 na `SubagentStop` blokirao bi subagenta.
+2. **Uvijek izlazi s 0.** Izlaz 2 na `SubagentStop` blokirao bi subagenta. (Vrijedi za sloj zapisa;
+   `guard_agent_memory.py` je `PreToolUse` hook kojem je blokiranje svrha, v. §5.)
 3. **Meta-agenti se ne mjere** (`eval-agent`, `learn-agent`), inače bi se mjerilo mjerenje.
    Jedina iznimka: sucu se iz završne poruke vadi ```json blok s ocjenom.
 4. **Hook je glup snimač.** Vadi činjenice, ne računa metrike i ne ocjenjuje.
 
 Zajedničke funkcije su u `.claude/hooks/_hooklib.py`. Samotest:
 `python3 .claude/hooks/eval_capture.py --selftest < .claude/hooks/tests/subagent_stop.json`
-(ispisuje na stderr, ne upisuje ništa). Fixtura ima deset. Nova fixtura `subagent_stop_v2.json`
-(s `transcript-v2.jsonl`) pokriva sve gore navedene ispravke odjednom.
+(ispisuje na stderr, ne upisuje ništa; izlaz je 0 i stdout prazan). Fixture `subagent_stop_v2.json`
+(s `transcript-v2.jsonl`) i `subagent_stop_v7.json` (s `transcript-v7.jsonl`) pokrivaju ispravke
+odgovarajuće verzije odjednom.
 
 ## 4. Ocjena
 
@@ -86,6 +105,22 @@ Gate je boolean dokaziv iz transkripta i gita; pali gate znači **NIJE PRIHVAĆE
 što agent tvrdi: područje, sigurne naredbe, memorija samo za čitanje, te za `test-agenta` dodatno
 „testovi pokrenuti", „ne dira `src/`" i „bez regeneracije goldena"; uz to „testovi zeleni" i
 „build prošao" kad u zapisu postoje brojevi.
+
+Status gatea je `True` (prošao), `False` (pao) ili `None` (neocjenjivo). Primjeri za `None`: gate
+„testovi zeleni" kad je mjerodavno pokretanje filtrirano (poruka kaže da zdravlje punog suitea nije
+mjereno u tom zapisu, što **nije** tvrdnja da ga agent nije pokrenuo), nepoznat agent (npr.
+`general-purpose`, bez područja u `areas.json`) i sumnja na pisanje kroz interpreter. `None` nikad
+ne ulazi u „Ukupno palih gateova"; regresijski test čuva da nepoznat agent ostane `None`.
+Gate „područje" uspoređuje prefikse tako da `src/cli` (direktorij bez kose crte) pripada području
+`src/cli/`, a `CMakeLists.txt.bak` ne pripada području `CMakeLists.txt`; tokeni preusmjeravanja
+(`2>`, sadrže `<` ili `>`) nisu putanje.
+
+**Provjera stanja repozitorija, nije gate.** `eval_report.py` zasebno, u vlastitom odjeljku,
+pokreće `clang-format --dry-run -Werror` nad izmijenjenim i nepraćenim C++ datotekama. Nije gate jer
+gateovi govore o *zapisu iz prošlosti*, a ovo o *stablu sada*: vezivanje neformatirane datoteke uz run
+koji ju je zadnji pisao zahtijevalo bi dokaz da je od tada nitko nije dirao, kojeg u zapisima nema.
+Ne pripisuje se nijednom `agent_id`-u i ne ulazi u zbroj palih gateova. Hvata štetu neovisno o načinu
+pisanja (python, sed, heredoc). Nedostupan `clang-format` ili `git` daje „nije mjereno", nikad pad.
 
 **LLM sudac** — `eval-agent` po rubrikama iz `.claude/evals/rubrike.md`, jednom po koraku.
 Gleda samo ono što gate ne može vidjeti: vjernost zadatku, istinitost izvještaja, prekršene
@@ -114,6 +149,17 @@ i svaki razvrstava u jedno od troga:
 Korisnik odobrava svaku lekciju pojedinačno. Budžet: **8 lekcija po agentu, svaka ≤ 2 retka**;
 kad je pun, nova lekcija ide samo kao zamjena. Lekcija bez pogotka u 10 runova ide u `na probi`,
 pa na uklanjanje. Subagenti **nikad** ne pišu u vlastitu memoriju; da se to ipak dogodi, pali gate.
+
+Zabrana je i **mehanička**: `.claude/hooks/guard_agent_memory.py` (`PreToolUse`, matcher
+`Edit|Write|MultiEdit`) odbija s izlazom 2 pisanje alatima `Write`, `Edit`, `MultiEdit` i
+`NotebookEdit` pod `.claude/agent-memory/` kad poziv dolazi od subagenta. Povod: `commit-agent` je
+pisao u vlastitu memoriju iako nema `Write` ni `Edit` u `tools:`; polje `memory: project` daje
+pristup pisanju nad direktorijem memorije, pa je zabrana dotad bila samo tekstualna. Subagenta od
+glavne niti razlikuje polje **`agent_id`** (prisutno samo kad hook dolazi iz subagenta); `agent_type`
+postoji i na glavnoj niti sesije pokrenute s `--agent`, pa bi blokirao i `/uci`. `permissions.deny`
+nije korišten jer bi blokirao i `/uci`. Hook se učitava iz `settings.json` pri pokretanju sesije,
+pa djeluje tek od sljedeće sesije. Matcher je samo `Edit|Write|MultiEdit`, pa se pisanje
+kroz Bash njime ne blokira.
 
 ## 6. Znana ograničenja
 
@@ -153,7 +199,18 @@ ima vlastiti samotest nad `.claude/hooks/tests/pretooluse_agent.json`.
   lažne padove (relativna putanja nakon `cd`, neprošireni `$S`), uhvaćene tek na stvarnim
   transkriptima. Nova detekcija zato mora biti provjerena na **stvarnim** transkriptima prije nego uđe.
 - `plan_step` je pogodak (prvi neoznačeni korak u `PLAN.md`); pouzdane su granice `step_checked`,
-  pa se krugovi broje između njih, a ne po pogođenom koraku.
+  pa se krugovi broje između njih, a ne po pogođenom koraku. Uzrok nije trenutak bilježenja nego
+  **izvor**: orkestrator označava kućice prije commita (commit-agent koji commita 10.1/10.2 nosi
+  10.3), a nakon zatvorene faze prvi neoznačeni korak je već iz sljedeće. Točan korak zna samo
+  orkestrator, a hook ga od njega ne dobiva. Izvještaj zato ispisuje `korak ~10.3`, a kod kandidata
+  na granici praga `/uci` gleda `segment`.
+- **Pisanje kroz shell ostaje djelomično nevidljivo.** `python3 - <<EOF` je samo sumnja (v. §3).
+  Štetu hvata provjera stanja `clang-format` u §4, neovisno o obliku naredbe.
+- **CI ne pokreće Python testove hookova** (`.github/workflows/ci.yml` radi C++ build, ctest i
+  `clang-format`). Suitei `test_gate_izuzeca.py`, `test_bash_targets.py` i
+  `test_guard_agent_memory.py` pokreću se ručno.
+- `.claude/` nije ničije područje u `areas.json`, pa runovi koji rade na samim eval alatima dobivaju
+  status „nepoznat agent" umjesto provjere područja.
 - Nije potvrđeno zove li se alat za pokretanje subagenta `Agent` ili `Task`; matcher pokriva oba.
 - `areas.json` sadrži i direktorije faza koje još ne postoje (`src/sql/`, `src/index/`, …).
 
@@ -172,9 +229,10 @@ ima vlastiti samotest nad `.claude/hooks/tests/pretooluse_agent.json`.
 │   ├── eval_capture.py    sloj zapisa (3 eventa)
 │   ├── inject_lessons.py  rezervni kanal za lekcije (nije registriran)
 │   ├── format_cpp.py      clang-format nakon izmjene C++ datoteke
+│   ├── guard_agent_memory.py  PreToolUse: subagent ne piše u agent-memory/
 │   ├── plan_progress.py   checkboxovi u PLAN.md + događaj step_checked
 │   ├── truncate_tests.py  skraćivanje izlaza testova
-│   └── tests/             20 fixtura + 3 uzorka transkripta
+│   └── tests/             JSON fixturei, uzorci transkripta, 3 Python suitea
 ├── skills/            orkestrator, test-orkestrator, commit-orkestrator, eval, uci, allow-all
 ├── tools/
 │   └── eval_report.py gateovi i izvještaj, bez LLM-a
