@@ -55,6 +55,7 @@ add_executable(lusql_tests
   unit/pager_test.cpp
   unit/parser_test.cpp
   unit/pipeline_e2e_test.cpp
+  unit/pool_page_source_test.cpp
   unit/rid_test.cpp
   unit/row_codec_test.cpp
   unit/schema_test.cpp
