@@ -17,7 +17,10 @@
 //   pukne u fazi primjene je dokumentirano ograničenje do journala u fazi 11.
 // - Nije thread-safe.
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,6 +54,28 @@ struct TableInfo {
     std::vector<IndexInfo> indexes;  // redoslijedom kreiranja
 
     friend bool operator==(const TableInfo&, const TableInfo&) = default;
+};
+
+// Statistika buffer poola za .stats i UI (§9, korak 11b.4). Zrcali src/storage/pool_stats.h.
+// Javni API ne smije uključivati interne headere (vidi ugovor na vrhu ove datoteke), pa je
+// polje po polje prepisano namjerno.
+struct PoolStatsView {
+    std::size_t capacity = 0;
+    std::size_t resident = 0;
+    std::size_t maxResident = 0;
+    std::size_t dirty = 0; // broj prljavih rezidentnih frameova
+    std::uint64_t hits = 0;
+    std::uint64_t misses = 0;
+    std::uint64_t evictions = 0;
+
+    friend bool operator==(const PoolStatsView&, const PoolStatsView&) = default;
+};
+
+struct StorageStats {
+    std::optional<PoolStatsView>
+        pool; // nullopt kad storage nema buffer pool (npr. InMemoryStorage)
+
+    friend bool operator==(const StorageStats&, const StorageStats&) = default;
 };
 
 // Jedna naredba iz skripte ili višelinijskog unosa.
@@ -99,6 +124,10 @@ class Engine {
 
     // Shema tablice (ime se traži neovisno o velikim i malim slovima) ili UnknownTable greška.
     OrError<TableInfo> describe(std::string_view table) const;
+
+    // Statistika storagea za .stats i UI. Ne dira podatke ni Catalog. Na pomaknutom Engineu
+    // vraća prazan StorageStats (pool == nullopt), kao što tables() vraća praznu listu.
+    StorageStats storageStats() const;
 
     // Read-only pogled na Catalog (koristi ga kod s internim headerima, npr. testovi). Referenca
     // vrijedi koliko i Engine; reference na sheme iz nje poništava svaki DDL.

@@ -54,6 +54,20 @@ void metaPlan(Engine& engine, const std::string& arg, std::ostream& out) {
     }
 }
 
+void metaStats(const Engine& engine, std::ostream& out) {
+    StorageStats s = engine.storageStats();
+    if (!s.pool) {
+        out << "stats: in-memory storage (no buffer pool)\n";
+        return;
+    }
+    const PoolStatsView& p = *s.pool;
+    out << "buffer pool: " << p.capacity << " pages, resident " << p.resident << ", max resident "
+        << p.maxResident << '\n'
+        << "hits: " << p.hits << '\n'
+        << "misses: " << p.misses << '\n'
+        << "evictions: " << p.evictions << '\n';
+}
+
 // Vraća true ako treba izaći.
 bool runMeta(Engine& engine, const std::string& line, std::ostream& out) {
     std::string body = trim(line);
@@ -81,6 +95,12 @@ bool runMeta(Engine& engine, const std::string& line, std::ostream& out) {
         }
     } else if (cmd == ".plan") {
         metaPlan(engine, arg, out);
+    } else if (cmd == ".stats") {
+        if (!arg.empty()) {
+            out << "error: usage: .stats\n";
+        } else {
+            metaStats(engine, out);
+        }
     } else {
         out << "error: unknown command: " << cmd << " (try .help)\n";
     }
@@ -100,6 +120,7 @@ std::string helpText() {
            "  .tables           list tables\n"
            "  .schema <table>   show columns, types and indexes of a table\n"
            "  .plan <sql>       show the execution plan of a statement\n"
+           "  .stats            show buffer pool statistics\n"
            "  .exit             quit\n"
            "SQL statements end with ';' and may span several lines.\n";
 }

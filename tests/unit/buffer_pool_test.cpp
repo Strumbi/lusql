@@ -957,5 +957,241 @@ TEST_F(BufferPoolPagerTest, PagerCorruptionSurfacesThroughFetchAndPoolStaysUsabl
     expectContent(h, 1);
 }
 
+// ---- Korak 11b.4: brojači hits / misses / evictions i stats() ----
+
+static_assert(noexcept(std::declval<const BufferPool&>().hits()));
+static_assert(noexcept(std::declval<const BufferPool&>().misses()));
+static_assert(noexcept(std::declval<const BufferPool&>().evictions()));
+static_assert(noexcept(std::declval<const BufferPool&>().stats()));
+
+TEST_F(BufferPoolTest, CountersStartAtZero) {
+    EXPECT_EQ(pool_.hits(), 0u);
+    EXPECT_EQ(pool_.misses(), 0u);
+    EXPECT_EQ(pool_.evictions(), 0u);
+    const PoolStats s = pool_.stats();
+    EXPECT_EQ(s.capacity, kCap);
+    EXPECT_EQ(s.resident, 0u);
+    EXPECT_EQ(s.maxResident, 0u);
+    EXPECT_EQ(s.dirty, 0u);
+    EXPECT_EQ(s.hits, 0u);
+    EXPECT_EQ(s.misses, 0u);
+    EXPECT_EQ(s.evictions, 0u);
+}
+
+TEST_F(BufferPoolTest, FirstFetchIsMissSecondIsHit) {
+    touch(0);
+    EXPECT_EQ(pool_.misses(), 1u);
+    EXPECT_EQ(pool_.hits(), 0u);
+    touch(0);
+    EXPECT_EQ(pool_.misses(), 1u);
+    EXPECT_EQ(pool_.hits(), 1u);
+    EXPECT_EQ(io_.reads(K(0)), 1);
+    EXPECT_EQ(pool_.evictions(), 0u);
+}
+
+TEST_F(BufferPoolTest, HitOnPinnedPageIsCounted) {
+    auto a = pool_.fetch(K(0));
+    auto b = pool_.fetch(K(0));
+    EXPECT_EQ(pool_.misses(), 1u);
+    EXPECT_EQ(pool_.hits(), 1u);
+}
+
+TEST_F(BufferPoolTest, FillingThePoolIsMissesWithoutEvictions) {
+    for (std::uint32_t i = 0; i < kCap; ++i)
+        touch(i);
+    EXPECT_EQ(pool_.misses(), kCap);
+    EXPECT_EQ(pool_.hits(), 0u);
+    EXPECT_EQ(pool_.evictions(), 0u);
+}
+
+TEST_F(BufferPoolTest, CleanVictimIsCountedAsEviction) {
+    for (std::uint32_t i = 0; i < kCap; ++i)
+        touch(i);
+    touch(8); // izbacuje stranicu 0
+    EXPECT_EQ(pool_.evictions(), 1u);
+    EXPECT_EQ(pool_.misses(), kCap + 1);
+    EXPECT_EQ(io_.total_writes, 0);
+    touch(0); // 0 je izbacena: opet miss, izbacuje 1
+    EXPECT_EQ(pool_.evictions(), 2u);
+    EXPECT_EQ(pool_.misses(), kCap + 2);
+    EXPECT_EQ(pool_.hits(), 0u);
+}
+
+TEST_F(BufferPoolTest, DirtyVictimIsCountedAsEvictionAfterSuccessfulWrite) {
+    for (std::uint32_t i = 0; i < kCap; ++i) {
+        auto h = pool_.fetch(K(i));
+        h.markDirty();
+    }
+    EXPECT_EQ(pool_.stats().dirty, kCap);
+    touch(8);
+    EXPECT_EQ(pool_.evictions(), 1u);
+    EXPECT_EQ(io_.writes(K(0)), 1);
+    EXPECT_EQ(pool_.stats().dirty, kCap - 1);
+}
+
+TEST_F(BufferPoolTest, CreateCountsNeitherHitNorMiss) {
+    {
+        auto h = pool_.create(K(50));
+    }
+    EXPECT_EQ(pool_.hits(), 0u);
+    EXPECT_EQ(pool_.misses(), 0u);
+    {
+        auto h = pool_.create(K(50)); // vec rezidentna stranica
+    }
+    EXPECT_EQ(pool_.hits(), 0u);
+    EXPECT_EQ(pool_.misses(), 0u);
+    EXPECT_EQ(pool_.evictions(), 0u);
+}
+
+TEST_F(BufferPoolTest, CreateThatEvictsCountsTheEviction) {
+    for (std::uint32_t i = 0; i < kCap; ++i)
+        touch(i);
+    {
+        auto h = pool_.create(K(50));
+    }
+    EXPECT_EQ(pool_.evictions(), 1u);
+    EXPECT_EQ(pool_.misses(), kCap); // create nije dodao miss
+    EXPECT_EQ(pool_.hits(), 0u);
+}
+
+TEST_F(BufferPoolTest, FailedReadCountsNeitherHitNorMiss) {
+    io_.fail_read.insert(K(20));
+    EXPECT_THROW(pool_.fetch(K(20)), InternalError);
+    EXPECT_EQ(pool_.hits(), 0u);
+    EXPECT_EQ(pool_.misses(), 0u);
+    EXPECT_EQ(pool_.evictions(), 0u);
+    EXPECT_EQ(pool_.resident(), 0u);
+}
+
+TEST_F(BufferPoolTest, FailedReadAfterVictimWasEvictedKeepsTheEviction) {
+    for (std::uint32_t i = 0; i < kCap; ++i)
+        touch(i);
+    io_.fail_read.insert(K(20));
+    EXPECT_THROW(pool_.fetch(K(20)), InternalError);
+    // Žrtva je stvarno izbačena prije neuspjelog čitanja; miss se ne broji.
+    EXPECT_EQ(pool_.evictions(), 1u);
+    EXPECT_EQ(pool_.misses(), kCap);
+    EXPECT_EQ(pool_.hits(), 0u);
+    EXPECT_EQ(pool_.resident(), kCap - 1);
+}
+
+TEST_F(BufferPoolTest, FailedVictimWriteIsNotAnEviction) {
+    for (std::uint32_t i = 0; i < kCap; ++i) {
+        auto h = pool_.fetch(K(i));
+        if (i == 0)
+            h.markDirty();
+    }
+    io_.fail_write.insert(K(0)); // 0 je najstarija i prljava
+    EXPECT_THROW(pool_.fetch(K(8)), InternalError);
+    EXPECT_EQ(pool_.evictions(), 0u);
+    EXPECT_EQ(pool_.misses(), kCap);
+    EXPECT_EQ(pool_.hits(), 0u);
+    EXPECT_EQ(pool_.resident(), kCap);
+    EXPECT_EQ(pool_.stats().dirty, 1u);
+}
+
+TEST_F(BufferPoolTest, ExhaustedPoolThrowsWithoutTouchingCounters) {
+    std::vector<PageHandle> held;
+    for (std::uint32_t i = 0; i < kCap; ++i)
+        held.push_back(pool_.fetch(K(i)));
+    EXPECT_THROW(pool_.fetch(K(8)), InternalError);
+    EXPECT_EQ(pool_.misses(), kCap);
+    EXPECT_EQ(pool_.hits(), 0u);
+    EXPECT_EQ(pool_.evictions(), 0u);
+}
+
+TEST_F(BufferPoolTest, DiscardIsNotAnEviction) {
+    touch(0);
+    touch(1);
+    pool_.discard(kT);
+    EXPECT_EQ(pool_.evictions(), 0u);
+    EXPECT_EQ(pool_.resident(), 0u);
+    EXPECT_EQ(pool_.misses(), 2u);
+}
+
+TEST_F(BufferPoolTest, DeferredDiscardOfPinnedPageIsNotAnEviction) {
+    {
+        auto h = pool_.fetch(K(0));
+        h.markDirty();
+        pool_.discard(kT);
+        // Frame je odbačen, ali još pinan: ne smije se brojati kao dirty.
+        const PoolStats s = pool_.stats();
+        EXPECT_EQ(s.resident, 1u);
+        EXPECT_EQ(s.dirty, 0u);
+        EXPECT_EQ(s.evictions, 0u);
+    } // unpin oslobađa frame
+    EXPECT_EQ(pool_.resident(), 0u);
+    EXPECT_EQ(pool_.evictions(), 0u);
+    EXPECT_EQ(pool_.stats().dirty, 0u);
+    EXPECT_EQ(io_.total_writes, 0);
+}
+
+TEST_F(BufferPoolTest, DirtyTracksMarkDirtyFlushAndCreate) {
+    {
+        auto a = pool_.fetch(K(0));
+        auto b = pool_.fetch(K(1));
+        auto c = pool_.create(K(50));
+        b.markDirty();
+        EXPECT_EQ(pool_.stats().dirty, 2u); // b i create (create je prljav)
+    }
+    pool_.flush(kT);
+    EXPECT_EQ(pool_.stats().dirty, 0u);
+    EXPECT_EQ(pool_.stats().resident, 3u);
+}
+
+TEST_F(BufferPoolTest, StatsAreConsistentWithAccessors) {
+    for (std::uint32_t i = 0; i < 12; ++i)
+        touch(i);
+    touch(11);
+    touch(5); // rezidentne su 4..11, pa je i ovo hit
+    const PoolStats s = pool_.stats();
+    EXPECT_EQ(s.capacity, pool_.capacity());
+    EXPECT_EQ(s.resident, pool_.resident());
+    EXPECT_EQ(s.maxResident, pool_.maxResident());
+    EXPECT_EQ(s.hits, pool_.hits());
+    EXPECT_EQ(s.misses, pool_.misses());
+    EXPECT_EQ(s.evictions, pool_.evictions());
+    EXPECT_EQ(s.capacity, kCap);
+    EXPECT_EQ(s.maxResident, kCap);
+    EXPECT_LE(s.resident, s.capacity);
+    EXPECT_LE(s.maxResident, s.capacity);
+    EXPECT_EQ(s.hits, 2u); // touch(11) i touch(5)
+    EXPECT_EQ(s.misses, 12u);
+    EXPECT_EQ(s.evictions, 4u);
+}
+
+// hits + misses == broj USPJEŠNIH fetch poziva, kroz mješoviti niz (uključujući neuspjele).
+TEST_F(BufferPoolTest, HitsPlusMissesEqualsSuccessfulFetches) {
+    io_.fail_read.insert(K(30));
+    io_.fail_read.insert(K(31));
+    std::uint64_t ok = 0;
+    std::uint32_t x = 12345; // deterministički LCG
+    for (int i = 0; i < 400; ++i) {
+        x = x * 1664525u + 1013904223u;
+        const std::uint32_t page = (x >> 16) % 34; // 0..33, uključuje 30 i 31
+        try {
+            auto h = pool_.fetch(K(page));
+            ++ok;
+            if ((x & 3u) == 0)
+                h.markDirty();
+        } catch (const LusqlError&) {
+        }
+        if (i % 50 == 49) {
+            {
+                auto c = pool_.create(K(100 + static_cast<std::uint32_t>(i)));
+            } // ne ulazi u zbroj
+            pool_.flush(kT);
+            pool_.discard(100); // druga tablica bez stranica: no-op
+        }
+        ASSERT_EQ(pool_.hits() + pool_.misses(), ok) << "iteracija " << i;
+        ASSERT_LE(pool_.resident(), kCap);
+        ASSERT_LE(pool_.maxResident(), kCap);
+    }
+    EXPECT_GT(pool_.hits(), 0u);
+    EXPECT_GT(pool_.misses(), 0u);
+    EXPECT_GT(pool_.evictions(), 0u);
+    EXPECT_GE(pool_.misses(), pool_.evictions());
+}
+
 } // namespace
 } // namespace lusql

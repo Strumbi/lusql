@@ -42,6 +42,7 @@ std::size_t BufferPool::acquire() {
     map_.erase(f.key);
     f.resident = false;
     --resident_; // tek nakon uspješnog zapisa
+    ++evictions_;
     free_.splice(free_.begin(), lru_, f.node);
     return victim;
 }
@@ -52,11 +53,13 @@ PageHandle BufferPool::fetch(PageKey key) {
         if (f.pins == 0)
             pinned_.splice(pinned_.end(), lru_, f.node);
         ++f.pins;
+        ++hits_;
         return PageHandle(this, it->second, key.page, page::PageBytes(f.data));
     }
     const std::size_t idx = acquire();
     Frame& f = frames_[idx];
     io_.read(key.table, key.page, page::PageBytes(f.data)); // baci: frame ostaje u free_
+    ++misses_;
     f.key = key;
     f.resident = true;
     f.dirty = false;
@@ -90,6 +93,21 @@ PageHandle BufferPool::create(PageKey key) {
     pinned_.splice(pinned_.end(), free_, f.node);
     noteOccupied();
     return PageHandle(this, idx, key.page, page::PageBytes(f.data));
+}
+
+PoolStats BufferPool::stats() const noexcept {
+    PoolStats s;
+    s.capacity = frames_.size();
+    s.resident = resident_;
+    s.maxResident = maxResident_;
+    for (const Frame& f : frames_) {
+        if (f.resident && !f.discarded && f.dirty)
+            ++s.dirty;
+    }
+    s.hits = hits_;
+    s.misses = misses_;
+    s.evictions = evictions_;
+    return s;
 }
 
 void BufferPool::flush(TableId table) {

@@ -13,6 +13,7 @@
 #include <exception>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -35,6 +36,7 @@
 #include "sql/parser.h"
 #include "sql/script.h"
 #include "storage/in_memory_storage.h"
+#include "storage/pool_stats.h"
 #include "storage/storage_engine.h"
 
 namespace lusql {
@@ -255,6 +257,25 @@ OrError<TableInfo> Engine::describe(std::string_view table) const {
     } catch (...) {
         return currentError();
     }
+}
+
+StorageStats Engine::storageStats() const {
+    if (!impl_) {
+        return {};
+    }
+    const std::optional<PoolStats> p = impl_->storage->poolStats();
+    if (!p) {
+        return {};
+    }
+    return StorageStats{PoolStatsView{
+        .capacity = p->capacity,
+        .resident = p->resident,
+        .maxResident = p->maxResident,
+        .dirty = p->dirty,
+        .hits = p->hits,
+        .misses = p->misses,
+        .evictions = p->evictions,
+    }};
 }
 
 const Catalog& Engine::catalog() const noexcept {

@@ -7,8 +7,10 @@
 
 #include "storage/page_handle.h"
 #include "storage/page_io.h"
+#include "storage/pool_stats.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <list>
 #include <unordered_map>
 #include <vector>
@@ -29,6 +31,22 @@ class BufferPool final : public PinOwner {
 
     // Najveći broj istovremeno rezidentnih stranica ikad; invarijanta: <= capacity().
     std::size_t maxResident() const noexcept { return maxResident_; }
+
+    // Brojači (monotoni, bez resetiranja):
+    // - hits: fetch je našao ključ rezidentnim (bez čitanja s diska);
+    // - misses: fetch je morao čitati kroz PageIO::read. Broji se tek nakon uspješnog read-a,
+    //   pa miss koji je bacio (acquire ili read) ne ulazi ni u hits ni u misses;
+    // - evictions: žrtva je izbačena radi oslobađanja frame-a (čista ili prljava), tek nakon
+    //   uspješnog zapisa prljave žrtve. discard() i odgođeno odbacivanje NISU izbacivanja.
+    // create() ne broji ni hit ni miss: ne čita s diska i ne opisuje uspješnost keša. Ako
+    // create izbaci žrtvu, to se ipak broji kao eviction.
+    std::uint64_t hits() const noexcept { return hits_; }
+    std::uint64_t misses() const noexcept { return misses_; }
+    std::uint64_t evictions() const noexcept { return evictions_; }
+
+    // Snimka stanja; dirty = broj rezidentnih, neodbačenih frameova s dirty zastavicom.
+    // Ne alocira.
+    PoolStats stats() const noexcept;
 
     // Pinira stranicu (čita je s diska ako nije rezidentna). Baca ako su svi frameovi
     // pinani, ako zapis prljave žrtve ne uspije (žrtva ostaje rezidentna i prljava) ili ako
@@ -71,6 +89,9 @@ class BufferPool final : public PinOwner {
     PageIO& io_;
     std::size_t resident_ = 0;
     std::size_t maxResident_ = 0;
+    std::uint64_t hits_ = 0;
+    std::uint64_t misses_ = 0;
+    std::uint64_t evictions_ = 0;
     std::vector<Frame> frames_;
     std::list<std::size_t> free_;
     std::list<std::size_t> lru_; // nepinani rezidentni; front = najstariji

@@ -4,6 +4,7 @@
 // - Storage je jedino mjesto koje mijenja retke.
 // - Sve greške su errors::internal("storage: ...") i imaju jaku garanciju: prvo provjera, tek onda
 // izmjena.
+// - poolStats() je opcionalna statistika buffer poola (nullopt kad storage nema pool).
 // - InMemoryStorage jaku garanciju drži i za bad_alloc: insert/update najprije dodaju nove ključeve
 //   (alocira, uz poništenje bez alokacije), a stare brišu tek potom; Index::remove postojećeg para
 //   ne alocira i ne baca.
@@ -13,6 +14,7 @@
 #include "common/rid.h"
 #include "lusql/type.h"
 #include "lusql/value.h"
+#include "storage/pool_stats.h"
 
 #include <memory>
 #include <optional>
@@ -117,6 +119,10 @@ class StorageEngine {
     // Read-only pristup za IndexScan. Referenca vrijedi do dropIndex/dropTable te tablice;
     // pozivatelj odmah kopira rezultat lookup/range (vector<RID>). Baca internal kao dropIndex.
     virtual const Index& index(TableId id, std::string_view name) = 0;
+
+    // Statistika buffer poola za .stats. Zadano nullopt (storage bez poola, npr. InMemoryStorage);
+    // PersistentStorage (11c) vraća BufferPool::stats(). Ne baca i ne mijenja stanje.
+    virtual std::optional<PoolStats> poolStats() const { return std::nullopt; }
 
   protected:
     StorageEngine() = default;
