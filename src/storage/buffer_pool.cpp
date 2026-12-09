@@ -3,6 +3,7 @@
 #include "lusql/error.h"
 
 #include <algorithm>
+#include <cassert>
 #include <iterator>
 #include <string>
 
@@ -17,6 +18,12 @@ BufferPool::BufferPool(PageIO& io, std::size_t capacity) : io_(io) {
         free_.push_back(i);
         frames_[i].node = std::prev(free_.end());
     }
+}
+
+void BufferPool::noteOccupied() noexcept {
+    ++resident_;
+    maxResident_ = std::max(maxResident_, resident_);
+    assert(resident_ <= frames_.size());
 }
 
 std::size_t BufferPool::acquire() {
@@ -34,6 +41,7 @@ std::size_t BufferPool::acquire() {
     }
     map_.erase(f.key);
     f.resident = false;
+    --resident_; // tek nakon uspješnog zapisa
     free_.splice(free_.begin(), lru_, f.node);
     return victim;
 }
@@ -56,6 +64,7 @@ PageHandle BufferPool::fetch(PageKey key) {
     f.pins = 1;
     map_.emplace(key, idx);
     pinned_.splice(pinned_.end(), free_, f.node);
+    noteOccupied();
     return PageHandle(this, idx, key.page, page::PageBytes(f.data));
 }
 
@@ -79,6 +88,7 @@ PageHandle BufferPool::create(PageKey key) {
     f.pins = 1;
     map_.emplace(key, idx);
     pinned_.splice(pinned_.end(), free_, f.node);
+    noteOccupied();
     return PageHandle(this, idx, key.page, page::PageBytes(f.data));
 }
 
@@ -99,6 +109,7 @@ void BufferPool::discard(TableId table) {
         f.dirty = false;
         if (f.pins == 0) {
             f.resident = false;
+            --resident_;
             free_.splice(free_.begin(), lru_, f.node);
         } else {
             f.discarded = true; // oslobađa se pri unpinu
@@ -116,6 +127,7 @@ void BufferPool::unpin(std::size_t frame) noexcept {
         f.resident = false;
         f.discarded = false;
         f.dirty = false;
+        --resident_; // odgođeno odbacivanje: frame se oslobađa tek sada
         free_.splice(free_.begin(), pinned_, f.node);
     } else {
         lru_.splice(lru_.end(), pinned_, f.node);

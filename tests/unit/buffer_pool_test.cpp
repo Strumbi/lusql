@@ -602,6 +602,230 @@ TEST_F(BufferPoolTest, HandleDestructorReleasesPinOnScopeExit) {
     EXPECT_EQ(pins.size(), 8u);
 }
 
+// --- invarijanta: broj stranica u memoriji nikad > capacity (korak 11b.3) -------------------
+// Asserti u poolu postoje samo u Debugu, pa se invarijanta ovdje provjerava izravno
+// (EXPECT_LE), i u Releaseu.
+
+TEST(BufferPoolResident, EmptyPoolHasNothingResident) {
+    FakePageIO io;
+    BufferPool p(io, 12);
+    EXPECT_EQ(p.capacity(), 12u);
+    EXPECT_EQ(p.resident(), 0u);
+    EXPECT_EQ(p.maxResident(), 0u);
+}
+
+TEST_F(BufferPoolTest, FillingToCapacityMakesAllFramesResident) {
+    for (std::uint32_t i = 0; i < kCap; ++i) {
+        touch(i);
+        EXPECT_EQ(pool_.resident(), i + 1u);
+    }
+    EXPECT_EQ(pool_.resident(), pool_.capacity());
+    EXPECT_EQ(pool_.maxResident(), pool_.capacity());
+}
+
+TEST_F(BufferPoolTest, HitDoesNotIncreaseResident) {
+    touch(0);
+    touch(0);
+    auto a = pool_.fetch(K(0));
+    auto b = pool_.fetch(K(0));
+    EXPECT_EQ(pool_.resident(), 1u);
+    EXPECT_EQ(pool_.maxResident(), 1u);
+}
+
+TEST_F(BufferPoolTest, ResidentStaysAtCapacityWhenFetchingBeyondIt) {
+    for (std::uint32_t i = 0; i < 40; ++i) {
+        touch(i);
+        EXPECT_LE(pool_.resident(), pool_.capacity()) << i;
+        if (i + 1 >= kCap)
+            EXPECT_EQ(pool_.resident(), pool_.capacity()) << i;
+    }
+    EXPECT_EQ(pool_.maxResident(), pool_.capacity());
+    EXPECT_LE(pool_.maxResident(), pool_.capacity());
+}
+
+TEST_F(BufferPoolTest, DiscardOfUnpinnedFramesDecreasesResident) {
+    for (std::uint32_t i = 0; i < 5; ++i)
+        touch(i);
+    ASSERT_EQ(pool_.resident(), 5u);
+    pool_.discard(kT);
+    EXPECT_EQ(pool_.resident(), 0u);
+    EXPECT_EQ(pool_.maxResident(), 5u); // maksimum se ne smanjuje
+}
+
+TEST_F(BufferPoolTest, DiscardOnlyDecreasesResidentByThatTablesFrames) {
+    io_.seed(K(0, 2), 0x20);
+    touch(0, 1);
+    touch(1, 1);
+    touch(0, 2);
+    ASSERT_EQ(pool_.resident(), 3u);
+    pool_.discard(1);
+    EXPECT_EQ(pool_.resident(), 1u);
+}
+
+TEST_F(BufferPoolTest, DiscardOfPinnedFrameDecreasesResidentOnlyOnLastUnpin) {
+    auto a = pool_.fetch(K(0));
+    auto b = pool_.fetch(K(0)); // dva pina na istom frameu
+    touch(1);
+    ASSERT_EQ(pool_.resident(), 2u); // po frameu, ne po pinu
+    pool_.discard(kT);
+    EXPECT_EQ(pool_.resident(), 1u); // 1 je odmah oslobođena, 0 je pinana
+    a.release();
+    EXPECT_EQ(pool_.resident(), 1u); // b još drži pin
+    b.release();
+    EXPECT_EQ(pool_.resident(), 0u); // tek sada
+}
+
+TEST_F(BufferPoolTest, TwoPinsOnSameFrameCountAsOneResident) {
+    auto a = pool_.fetch(K(0));
+    auto b = pool_.fetch(K(0));
+    EXPECT_EQ(pool_.resident(), 1u);
+    a.release();
+    EXPECT_EQ(pool_.resident(), 1u);
+    b.release();
+    EXPECT_EQ(pool_.resident(), 1u); // nepinana, ali i dalje rezidentna
+}
+
+TEST_F(BufferPoolTest, FailingReadOnEmptyPoolDoesNotLeaveResidentRaised) {
+    io_.fail_read.insert(K(0));
+    for (int i = 0; i < 5; ++i) {
+        EXPECT_THROW(pool_.fetch(K(0)), InternalError);
+        EXPECT_EQ(pool_.resident(), 0u);
+    }
+    io_.fail_read.clear();
+    EXPECT_NO_THROW(pool_.fetch(K(0)).release());
+    EXPECT_EQ(pool_.resident(), 1u);
+}
+
+TEST_F(BufferPoolTest, FailingReadOnFullPoolDoesNotRaiseResidentAndPoolStaysUsable) {
+    for (std::uint32_t i = 0; i < kCap; ++i)
+        touch(i);
+    ASSERT_EQ(pool_.resident(), kCap);
+    io_.fail_read.insert(K(8));
+    EXPECT_THROW(pool_.fetch(K(8)), InternalError);
+    EXPECT_LE(pool_.resident(), kCap);
+    EXPECT_EQ(pool_.resident(), kCap - 1); // žrtva je izbačena, a nova stranica nije ušla
+    io_.fail_read.clear();
+    EXPECT_NO_THROW(pool_.fetch(K(8)).release());
+    EXPECT_EQ(pool_.resident(), kCap);
+    EXPECT_LE(pool_.maxResident(), pool_.capacity());
+}
+
+TEST_F(BufferPoolTest, FailingVictimWriteKeepsVictimResident) {
+    pool_.create(K(100)).release(); // prljava, najstarija
+    for (std::uint32_t i = 1; i < kCap; ++i)
+        touch(i);
+    ASSERT_EQ(pool_.resident(), kCap);
+    io_.fail_write.insert(K(100));
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_THROW(pool_.fetch(K(8)), InternalError);
+        EXPECT_EQ(pool_.resident(), kCap); // žrtva je ostala rezidentna
+    }
+    io_.fail_write.clear();
+    EXPECT_NO_THROW(pool_.fetch(K(8)).release());
+    EXPECT_EQ(pool_.resident(), kCap);
+    EXPECT_EQ(pool_.maxResident(), kCap);
+}
+
+TEST_F(BufferPoolTest, CreateRaisesResidentAndKeepsInvariant) {
+    for (std::uint32_t i = 0; i < kCap; ++i) {
+        pool_.create(K(100 + i)).release();
+        EXPECT_EQ(pool_.resident(), i + 1u);
+    }
+    for (std::uint32_t i = 0; i < 20; ++i) {
+        pool_.create(K(200 + i)).release(); // izbacuje prljave žrtve
+        EXPECT_EQ(pool_.resident(), pool_.capacity());
+    }
+    EXPECT_LE(pool_.maxResident(), pool_.capacity());
+}
+
+TEST_F(BufferPoolTest, CreateOnResidentPageDoesNotRaiseResident) {
+    touch(0);
+    pool_.create(K(0)).release();
+    EXPECT_EQ(pool_.resident(), 1u);
+}
+
+TEST_F(BufferPoolTest, ExhaustedPoolKeepsResidentAtCapacity) {
+    std::vector<PageHandle> pins;
+    for (std::uint32_t i = 0; i < kCap; ++i)
+        pins.push_back(pool_.fetch(K(i)));
+    EXPECT_THROW(pool_.fetch(K(8)), InternalError);
+    EXPECT_EQ(pool_.resident(), kCap);
+    EXPECT_EQ(pool_.maxResident(), kCap);
+}
+
+TEST(BufferPoolProperty, ResidentNeverExceedsCapacityOverRandomOperations) {
+    constexpr std::size_t kPoolCap = 16;
+    constexpr std::uint32_t kPages = 200;
+    constexpr int kOps = 20000;
+    constexpr std::size_t kMaxHeld = 4;
+
+    FakePageIO io;
+    for (std::uint32_t i = 0; i < kPages; ++i)
+        io.seed(K(i), static_cast<std::uint8_t>(i + 1));
+    BufferPool pool(io, kPoolCap);
+
+    // Vlastiti LCG: izlaz je identičan na svim platformama (std::distribution nije).
+    std::uint64_t state = 0x9E3779B97F4A7C15ull;
+    auto next = [&state]() {
+        state = state * 6364136223846793005ull + 1442695040888963407ull;
+        return static_cast<std::uint32_t>(state >> 33);
+    };
+
+    std::vector<PageHandle> held;
+    std::size_t maxSeen = 0;
+    int fetches = 0, creates = 0, unpins = 0, dirties = 0, discards = 0;
+
+    for (int op = 0; op < kOps; ++op) {
+        const std::uint32_t r = next() % 100;
+        const std::uint32_t page = next() % kPages;
+        if (r < 40) { // fetch
+            if (held.size() < kMaxHeld)
+                held.push_back(pool.fetch(K(page)));
+            else
+                pool.fetch(K(page)).release();
+            ++fetches;
+        } else if (r < 55) { // create
+            if (held.size() < kMaxHeld)
+                held.push_back(pool.create(K(page)));
+            else
+                pool.create(K(page)).release();
+            ++creates;
+        } else if (r < 80) { // unpin
+            if (!held.empty()) {
+                const std::size_t i = next() % held.size();
+                held[i].release();
+                held.erase(held.begin() + static_cast<std::ptrdiff_t>(i));
+                ++unpins;
+            }
+        } else if (r < 97) { // markDirty
+            if (!held.empty()) {
+                held[next() % held.size()].markDirty();
+                ++dirties;
+            }
+        } else { // povremeni discard
+            pool.discard(kT);
+            ++discards;
+        }
+        ASSERT_LE(pool.resident(), pool.capacity()) << "op " << op;
+        ASSERT_LE(pool.maxResident(), pool.capacity()) << "op " << op;
+        maxSeen = std::max(maxSeen, pool.resident());
+    }
+    held.clear();
+    EXPECT_LE(pool.resident(), pool.capacity());
+    EXPECT_LE(pool.maxResident(), pool.capacity());
+    EXPECT_EQ(pool.maxResident(), maxSeen); // maxResident prati stvarni vrhunac
+    EXPECT_EQ(pool.maxResident(), pool.capacity()) << "test mora doista napuniti pool";
+    // Svi operacijski tipovi su stvarno izvršeni.
+    EXPECT_GT(fetches, 0);
+    EXPECT_GT(creates, 0);
+    EXPECT_GT(unpins, 0);
+    EXPECT_GT(dirties, 0);
+    EXPECT_GT(discards, 0);
+
+    pool.discard(kT);
+    EXPECT_EQ(pool.resident(), 0u);
+}
+
 // --- integracija s pravim Pagerom ---------------------------------------------------------
 
 class BufferPoolPagerTest : public ::testing::Test {

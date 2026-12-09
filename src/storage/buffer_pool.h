@@ -24,6 +24,12 @@ class BufferPool final : public PinOwner {
 
     std::size_t capacity() const noexcept { return frames_.size(); }
 
+    // Broj trenutno zauzetih frameova (stranica u mapi); invarijanta: resident() <= capacity().
+    std::size_t resident() const noexcept { return resident_; }
+
+    // Najveći broj istovremeno rezidentnih stranica ikad; invarijanta: <= capacity().
+    std::size_t maxResident() const noexcept { return maxResident_; }
+
     // Pinira stranicu (čita je s diska ako nije rezidentna). Baca ako su svi frameovi
     // pinani, ako zapis prljave žrtve ne uspije (žrtva ostaje rezidentna i prljava) ili ako
     // čitanje ne uspije.
@@ -58,7 +64,13 @@ class BufferPool final : public PinOwner {
     // žrtvu prije izbacivanja.
     std::size_t acquire();
 
+    // Poziva se nakon što je frame postao rezidentan; održava maxResident_ i provjerava
+    // invarijantu.
+    void noteOccupied() noexcept;
+
     PageIO& io_;
+    std::size_t resident_ = 0;
+    std::size_t maxResident_ = 0;
     std::vector<Frame> frames_;
     std::list<std::size_t> free_;
     std::list<std::size_t> lru_; // nepinani rezidentni; front = najstariji
