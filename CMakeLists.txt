@@ -77,6 +77,7 @@ add_library(lusql_core STATIC
   src/storage/page_format.cpp
   src/storage/row_codec.cpp
   src/storage/table_heap.cpp
+  src/storage/pager.cpp
   src/index/value_key.cpp
   src/index/hash_index.cpp
   src/index/btree_index.cpp

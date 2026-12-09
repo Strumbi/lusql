@@ -50,6 +50,7 @@ add_executable(lusql_tests
   unit/in_memory_storage_test.cpp
   unit/index_property_test.cpp
   unit/page_format_test.cpp
+  unit/pager_test.cpp
   unit/parser_test.cpp
   unit/pipeline_e2e_test.cpp
   unit/rid_test.cpp
