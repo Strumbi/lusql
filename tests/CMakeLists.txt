@@ -33,7 +33,10 @@ add_executable(lusql_tests
   unit/engine_errors_test.cpp
   unit/engine_explain_test.cpp
   unit/engine_meta_test.cpp
+  unit/engine_statement_boundary_test.cpp
   unit/engine_storage_stats_test.cpp
+  unit/journal_test.cpp
+  unit/persistent_storage_test.cpp
   unit/engine_no_cache_test.cpp
   unit/engine_test.cpp
   unit/error_test.cpp
@@ -69,6 +72,7 @@ add_executable(lusql_tests
   unit/tri_test.cpp
   unit/type_test.cpp
   unit/value_test.cpp
+  persistence/crash_test.cpp
 )
 target_include_directories(lusql_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(lusql_tests PRIVATE lusql::cli lusql::core lusql::warnings GTest::gtest_main)

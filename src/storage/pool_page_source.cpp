@@ -6,8 +6,10 @@
 
 namespace lusql {
 
-PoolPageSource::PoolPageSource(BufferPool& pool, Pager& pager, TableId table)
-    : pool_(pool), pager_(pager), table_(table), count_(pager.pageCount(table)) {}
+PoolPageSource::PoolPageSource(BufferPool& pool, Pager& pager, TableId table,
+                               PageWriteObserver* observer)
+    : pool_(pool), pager_(pager), table_(table), count_(pager.pageCount(table)),
+      observer_(observer) {}
 
 // Brojač je izvor istine, a ne veličina datoteke: stranice dodane kroz append() žive samo u
 // poolu (prljave) dok ih ne izbaci flush ili eviction, pa datoteka kasni za stvarnim brojem
@@ -31,12 +33,13 @@ PageHandle PoolPageSource::append() {
     return h;
 }
 
-void PoolPageSource::write(std::uint32_t) {
-    // TODO(11c.2): ovdje se kači rollback journal. Prije prve izmjene stranice u naredbi treba
-    // spremiti njezinu staru sliku (pool_.fetch + journal.record) i tek onda pustiti izmjenu.
-    // Prljavost se ne označava ovdje: to radi PageHandle::markDirty() u TableHeapu, a fetch
-    // ovdje bi lažno povećao hits.
-    (void)pager_;
+void PoolPageSource::write(std::uint32_t page_id) {
+    if (observer_)
+        observer_->beforeModify(table_, page_id);
+}
+
+void PoolPageSource::reload() {
+    count_ = pager_.pageCount(table_);
 }
 
 } // namespace lusql

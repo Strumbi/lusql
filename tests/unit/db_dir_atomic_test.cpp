@@ -9,6 +9,9 @@
 
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #include <algorithm>
 #include <csignal>
@@ -18,6 +21,8 @@
 #include <string>
 #include <vector>
 
+extern char** environ;
+
 namespace lusql {
 namespace {
 
@@ -26,6 +31,51 @@ using Bytes = std::vector<std::uint8_t>;
 
 Bytes bytesOf(const std::string& s) {
     return Bytes(s.begin(), s.end());
+}
+
+std::string selfExe() {
+#ifdef __APPLE__
+    char buf[4096];
+    std::uint32_t n = sizeof buf;
+    if (_NSGetExecutablePath(buf, &n) == 0)
+        return std::string(buf);
+    return std::string();
+#else
+    return "/proc/self/exe";
+#endif
+}
+
+// Tijelo djeteta (novi proces preko execve). Posao: LUSQL_ATOMIC_JOB = dir|ime|sadržaj1|sadržaj2...
+// Marker "<dir>.started" znači da kod djeteta stvarno radi. Izlazi s _exit (nikad natrag u gtest).
+// Bez varijable (normalan prolaz) test je DISABLED_ i preskače se.
+TEST(AtomicChild, DISABLED_Job) {
+    const char* job = std::getenv("LUSQL_ATOMIC_JOB");
+    if (job == nullptr)
+        GTEST_SKIP() << "only meant to be exec'd by AtomicTest::runChild";
+    std::vector<std::string> p;
+    std::string cur;
+    for (const char* c = job; *c != '\0'; ++c) {
+        if (*c == '|') {
+            p.push_back(cur);
+            cur.clear();
+        } else {
+            cur += *c;
+        }
+    }
+    p.push_back(cur);
+    if (p.size() < 2)
+        ::_exit(5);
+    const fs::path dir = p[0];
+    {
+        std::ofstream(dir.string() + ".started") << "1";
+    }
+    try {
+        for (std::size_t i = 2; i < p.size(); ++i)
+            dbdir::replaceFileAtomic(dir, p[1], bytesOf(p[i]));
+    } catch (...) {
+        ::_exit(2);
+    }
+    ::_exit(0);
 }
 
 class AtomicTest : public ::testing::Test {
@@ -39,6 +89,8 @@ class AtomicTest : public ::testing::Test {
                 ("lusql_atomic_" + std::to_string(::getpid()) + "_" + info->name());
         fs::remove_all(root_);
         fs::create_directories(root_);
+        std::error_code ec;
+        fs::remove(startedMarker(), ec);
     }
     void TearDown() override {
         ::unsetenv("LUSQL_CRASH_AT");
@@ -46,6 +98,7 @@ class AtomicTest : public ::testing::Test {
         resetCounters();
         std::error_code ec;
         fs::remove_all(root_, ec);
+        fs::remove(startedMarker(), ec);
     }
     // Poziv s nepostavljenom varijablom resetira brojače (dio ugovora).
     static void resetCounters() {
@@ -75,28 +128,71 @@ class AtomicTest : public ::testing::Test {
         f << content;
     }
 
-    // Dijete: postavi CRASH_AT tek nakon fork(), izvrši zamjene, _exit(0) ako preživi.
-    // Vraća wait status. Roditelj ne drži nijedan resurs baze otvoren.
+    // Marker koji dijete stvara tek kad njegov kod doista krene (izvan root_, da ne smeta
+    // provjerama sadržaja direktorija).
+    fs::path startedMarker() const { return fs::path(root_.string() + ".started"); }
+
+    // fork() + execve() istog test binarija; posao i LUSQL_CRASH_AT idu samo u okolinu djeteta.
+    // Zašto exec, a ne goli fork: pod ASan-om na macOS-u dijete forkano iz većeg procesa može
+    // umrijeti pri prvom malloc-u (_os_unfair_lock_corruption_abort), a ta smrt izgleda točno kao
+    // SIGKILL iz crashPoint-a, pa bi test lažno prošao. Svježi proces nema naslijeđenih lockova.
+    // Okolina se sastavlja u roditelju (dijete nakon fork() samo zove execve); roditeljeva ostaje
+    // čista. Vraća wait status (-1 ako fork/waitpid ne uspije). Roditelj ne drži resurse baze.
     int runChild(const std::string& crashAt, const std::vector<std::string>& contents,
                  const std::string& name = "catalog.bin") {
+        std::string job = root_.string() + "|" + name;
+        for (const auto& c : contents)
+            job += "|" + c;
+        const std::string exe = selfExe();
+        std::vector<std::string> env;
+        for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+            const std::string kv = *e;
+            if (kv.rfind("LUSQL_CRASH_AT=", 0) == 0 || kv.rfind("LUSQL_FAIL_AT=", 0) == 0 ||
+                kv.rfind("LUSQL_ATOMIC_JOB=", 0) == 0)
+                continue;
+            env.push_back(kv);
+        }
+        env.push_back("LUSQL_CRASH_AT=" + crashAt);
+        env.push_back("LUSQL_ATOMIC_JOB=" + job);
+        std::vector<char*> envp;
+        for (auto& s : env)
+            envp.push_back(s.data());
+        envp.push_back(nullptr);
+        std::string a1 = "--gtest_also_run_disabled_tests";
+        std::string a2 = "--gtest_filter=AtomicChild.DISABLED_Job";
+        std::string a3 = "--gtest_brief=1";
+        std::string a4 = "--gtest_color=no";
+        std::vector<char*> argv{
+            const_cast<char*>(exe.c_str()), a1.data(), a2.data(), a3.data(), a4.data(), nullptr};
+        std::fflush(nullptr);
         const pid_t pid = ::fork();
         if (pid < 0)
             return -1;
         if (pid == 0) {
-            ::setenv("LUSQL_CRASH_AT", crashAt.c_str(), 1);
-            try {
-                for (const auto& c : contents)
-                    dbdir::replaceFileAtomic(root_, name, bytesOf(c));
-            } catch (...) {
-                ::_exit(2);
-            }
-            ::_exit(0);
+            ::execve(exe.c_str(), argv.data(), envp.data());
+            ::_exit(127); // exec nije uspio
         }
         int status = 0;
-        ::waitpid(pid, &status, 0);
+        if (::waitpid(pid, &status, 0) < 0)
+            return -1;
         return status;
     }
-    static bool killed(int status) { return WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL; }
+    // Smrt od SIGKILL-a, a dijete je prije toga stvarno izvršilo svoj kod (marker postoji).
+    // Ostatak dokaza da je SIGKILL došao baš iz crashPoint-a daju provjere stanja datoteka u
+    // svakom testu (npr. tmp s novim sadržajem postoji samo ako je dijete stiglo do točke).
+    ::testing::AssertionResult killed(int status) const {
+        if (status < 0)
+            return ::testing::AssertionFailure() << "fork/waitpid failed";
+        if (!WIFSIGNALED(status))
+            return ::testing::AssertionFailure()
+                   << "child was NOT killed (status " << status << "): crash point did not fire";
+        if (WTERMSIG(status) != SIGKILL)
+            return ::testing::AssertionFailure() << "child died from signal " << WTERMSIG(status);
+        if (!fs::exists(startedMarker()))
+            return ::testing::AssertionFailure()
+                   << "SIGKILL, but child never started its job (died before the crash point)";
+        return ::testing::AssertionSuccess();
+    }
 
     fs::path root_;
 };
@@ -380,6 +476,8 @@ TEST_F(AtomicTest, ChildSurvivesWhenCrashPointNotReached) {
 TEST_F(AtomicTest, ParentEnvironmentIsUntouchedByChild) {
     put("catalog.bin", "STARO");
     ASSERT_TRUE(killed(runChild("catalog_renamed", {"NOVO"})));
+    // Dijete je doista stiglo do točke (rename obavljen), ne samo umrlo.
+    EXPECT_EQ(slurp("catalog.bin"), "NOVO");
     EXPECT_EQ(std::getenv("LUSQL_CRASH_AT"), nullptr);
     // Roditelj i dalje piše normalno.
     EXPECT_NO_THROW(dbdir::replaceFileAtomic(root_, "catalog.bin", bytesOf("R")));

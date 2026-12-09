@@ -218,7 +218,22 @@ Result Engine::execute(std::string_view sql, SourcePos origin) {
         const ast::StmtPtr ast = parseStatement(sql, origin);
         const bound::BoundStmtPtr stmt = analyzer::Binder(impl_->catalog).bind(*ast);
         // Do ovdje storage nije dotaknut: sve semantičke greške su već bačene.
-        return run(*stmt, impl_->catalog, *impl_->storage);
+        // Granica naredbe (11c.2): beginStatement() i commitStatement() su unutar try-a, pa
+        // neuspjeh bilo kojeg od njih (ili run()) vodi u rollbackStatement() — ugovor iz
+        // storage_engine.h dopušta rollback i bez uspjelog begina i nakon neuspjelog commita.
+        // Svaka naredba koja je došla do storagea završava commitom ili rollbackom.
+        // Plan i operatori su lokalni u run(), pa su uništeni (pinovi otpušteni) prije nego
+        // catch pokrene rollback.
+        StorageEngine& storage = *impl_->storage;
+        try {
+            storage.beginStatement();
+            Result r = run(*stmt, impl_->catalog, storage);
+            storage.commitStatement();
+            return r;
+        } catch (...) {
+            storage.rollbackStatement();
+            throw; // vanjski catch pretvara u Error
+        }
     } catch (...) {
         return currentError();
     }

@@ -124,6 +124,18 @@ class StorageEngine {
     // PersistentStorage (11c) vraća BufferPool::stats(). Ne baca i ne mijenja stanje.
     virtual std::optional<PoolStats> poolStats() const { return std::nullopt; }
 
+    // Granice naredbe (korak 11c.2). Zadano su no-op (InMemoryStorage i testni dvojnici).
+    // - beginStatement(): najavljuje početak naredbe; PersistentStorage od tada journalira
+    //   originalne stranice prije prve izmjene.
+    // - commitStatement(): COMMIT TOČKA. Nakon uspješnog povratka izmjene naredbe su trajne
+    //   (flush + fsync, pa brisanje journala). Može baciti; tada naredba nije potvrđena
+    //   i pozivatelj zove rollbackStatement().
+    // - rollbackStatement(): noexcept; vraća stanje (stranice, veličine datoteka) na početak
+    //   naredbe. Smije se zvati i kad commitStatement nije uspio, i bez prethodnog begina.
+    virtual void beginStatement() {}
+    virtual void commitStatement() {}
+    virtual void rollbackStatement() noexcept {}
+
   protected:
     StorageEngine() = default;
 };

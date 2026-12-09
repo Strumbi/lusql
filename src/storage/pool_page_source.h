@@ -16,10 +16,29 @@
 
 namespace lusql {
 
+// Promatrač najave izmjene stranice (kuka za rollback journal, korak 11c.2). Poziva se iz
+// PageSource::write(), PRIJE nego što se bajtovi stranice promijene. Smije baciti.
+class PageWriteObserver {
+  public:
+    virtual ~PageWriteObserver() = default;
+    virtual void beforeModify(TableId table, std::uint32_t page_id) = 0;
+
+  protected:
+    PageWriteObserver() = default;
+    PageWriteObserver(const PageWriteObserver&) = delete;
+    PageWriteObserver& operator=(const PageWriteObserver&) = delete;
+};
+
 class PoolPageSource final : public PageSource {
   public:
     // pool i pager moraju nadživjeti izvor; pool mora čitati i pisati kroz isti pager.
-    PoolPageSource(BufferPool& pool, Pager& pager, TableId table);
+    // observer (može biti nullptr) mora nadživjeti izvor.
+    PoolPageSource(BufferPool& pool, Pager& pager, TableId table,
+                   PageWriteObserver* observer = nullptr);
+
+    // Ponovno čita broj stranica iz datoteke (nakon rollbacka koji je vratio veličinu datoteke).
+    // Stabilnost objekta se čuva namjerno: otvoreni kursori drže pokazivač na ovaj izvor.
+    void reload();
 
     // Broj stranica uključujući one dodane kroz append() koje još nisu na disku.
     std::uint32_t pageCount() override;
@@ -31,8 +50,8 @@ class PoolPageSource final : public PageSource {
     // brojač raste.
     PageHandle append() override;
 
-    // Najava izmjene prije mijenjanja bajtova. Trenutno bez učinka: prljavost označava sam
-    // PageHandle::markDirty() u TableHeapu. Hook za rollback journal (korak 11c.2).
+    // Najava izmjene prije mijenjanja bajtova: javlja je promatraču (journal). Prljavost ne
+    // označava: to radi PageHandle::markDirty() u TableHeapu, a fetch bi lažno povećao hits.
     void write(std::uint32_t page_id) override;
 
   private:
@@ -40,6 +59,7 @@ class PoolPageSource final : public PageSource {
     Pager& pager_;
     TableId table_;
     std::uint32_t count_;
+    PageWriteObserver* observer_;
 };
 
 } // namespace lusql

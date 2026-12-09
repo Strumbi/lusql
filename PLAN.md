@@ -261,7 +261,7 @@ lusql/
 ### 11c. Trajnost i oporavak
 
 - [x] 1. **Catalog**: zapis u `catalog.tmp` → `fsync` → `rename` na `catalog.bin` → `fsync` direktorija (atomarna zamjena). Piše se pri kreiranju baze i nakon svake DDL naredbe.
-- [ ] 2. **Rollback journal** po naredbi:
+- [x] 2. **Rollback journal** po naredbi:
    - prije prve izmjene stranice u naredbi, originalna stranica se dopisuje u `journal` (+ `fsync`);
    - na kraju naredbe: flush prljavih stranica + `fsync` datoteka → brisanje journala (= commit);
    - pri pokretanju: ako `journal` postoji → vrati originalne stranice (naredba se poništava) i obriši journal.
