@@ -56,6 +56,77 @@ t("gh naredbe se broje kao git provjera",
    er.samo_git_provjera({"bash_cmds": [CD + "gh pr view 22 && gh pr checks 22"],
                          "files_written": [], "files_shell_written": []}))
 
+# --- 1a2. Tri lažna pozitiva izmjerena na 186 zapisa (popravak 1) -------------
+# 1) globalne git opcije (`git -C <put>`) + putanja projekta s razmacima,
+# 2) `git grep` je čitanje, a nije bio u _GIT_READ,
+# 3) `_SEGMENT_SPLIT_RE` reže po `|`, pa je rep lanca (`| tail -n 1`) obarao izuzeće.
+
+for cita in ['git -C "/put s razmacima/Projekt" show --stat HEAD',
+             'git -C "/put s razmacima/Projekt" branch --show-current',
+             'git --no-pager log -1 --pretty=%H',
+             'git --git-dir=/x/.git status --short',
+             'git grep -n -e "- \\[ \\]" HEAD -- PLAN.md',
+             'git ls-files -- PLAN.md',
+             'git log -1 --pretty=%B | tail -n 1',
+             'git show --stat HEAD | cat',
+             'git log --oneline | head -3 | wc -l',
+             'git log | grep foo',
+             'git log --format=%H | cut -c1-8 | tr -d "\\n"',
+             'git status --short | grep -v DS_Store']:
+    t(f"`{cita}` je čitanje",
+       er.samo_git_provjera({"bash_cmds": [cita],
+                             "files_written": [], "files_shell_written": []}))
+
+# Filtri su dopušteni SAMO dok ne pišu. Ovo su tvrde iznimke iz popravka.
+for pise in ['git log -1 --pretty=%B | sed -i s/a/b/ f.txt',
+             'git log | tee f.txt',
+             'git log > out.txt',
+             'git log >> out.txt',
+             'git show HEAD 2> err.txt',
+             'git log --oneline | sort -o sortirano.txt',
+             'git log | awk \'BEGIN{system("rm x")}\'',
+             'git log | awk -i inplace \'{print}\' f.txt',
+             'git -C "/put s razmacima" log > out.txt']:
+    t(f"NEG: `{pise}` piše i ne smije proći",
+       not er.samo_git_provjera({"bash_cmds": [pise],
+                                 "files_written": [], "files_shell_written": []}))
+
+# Globalna opcija ne smije postati propusnica za podnaredbu koja mijenja stanje.
+for mutira in ['git -C "/put s razmacima" commit -m x',
+               'git -C /x push',
+               'git --no-pager checkout .',
+               'git -c user.name=x commit -m y']:
+    t(f"NEG: `{mutira}` nije čitanje ni uz globalnu opciju",
+       not er.samo_git_provjera({"bash_cmds": [mutira],
+                                 "files_written": [], "files_shell_written": []}))
+
+# Regresija iz prvog kruga popravka: `sed`, `awk`, `sort` i `uniq` bili su nakratko u
+# allowlisti filtara, a `_SEGMENT_PISE_RE` hvata samo uske oblike. Sve naredbe ispod
+# PIŠU u datoteku, a hook ih kroz files_shell_written ne vidi (BASH_WRITE_RES za sed
+# traži `\s-i\b`), pa bi run dobio izuzeće od gatea "testovi pokrenuti" iako je mijenjao
+# datoteke. Zato te četiri naredbe NISU filtri — allowlista drži samo one bez ikakve
+# zastavice za pisanje u datoteku.
+for pise in ['git log | sed -ni s/a/b/p f.txt',
+             'git log | sed -Ei s/a/b/ f.txt',
+             'git log | sed -i.bak s/a/b/ f.txt',
+             "git log | sed 's/a/b/w out'",
+             'git log | sort -ofile',
+             'git log | sort -ro file',
+             'git log | awk \'{print > "f"}\'',
+             'git log | uniq - out.txt']:
+    t(f"NEG: `{pise}` piše u datoteku i ne smije proći",
+       not er.samo_git_provjera({"bash_cmds": [pise],
+                                 "files_written": [], "files_shell_written": []}))
+
+t("NEG: neispravan navodnik je konzervativno odbijen",
+   not er.samo_git_provjera({"bash_cmds": ['git status "nezatvoren'],
+                             "files_written": [], "files_shell_written": []}))
+t("NEG: nepoznata zastavica prije podnaredbe je konzervativno odbijena",
+   not er._git_cita("git --izmisljeno status"))
+t("NEG: ne-filtar iza cijevi i dalje diskvalificira",
+   not er.samo_git_provjera({"bash_cmds": ["git log | xargs rm"],
+                             "files_written": [], "files_shell_written": []}))
+
 # --- 1b. samo_git_provjera: NEGATIVNI (MORAJU ostati pali) --------------------
 
 t("NEG: run koji je pisao datoteku nije git provjera",
@@ -230,6 +301,74 @@ st, _ = gate({"agent_type": "test-agent", "schema": 6, "tools": {},
               "tests_run": False},
              "testovi pokrenuti")
 t("NEG: test-agent koji je pisao testove a nije ih pokrenuo i dalje pada", st is False)
+
+# --- 5. gate "područje": svjež build direktorij nije izlazak iz područja ------
+# CLAUDE.md: "ostali build direktoriji idu pod build/ (gitignore)". `build/verify` je
+# propisan način provjere i ne ulazi u commit. src/ i tests/ ostaju pod gateom.
+
+podrucja = {"test-agent": ["tests/", "bench/"]}
+
+
+def gate2(run, ime):
+    for n, status, detalj in er.gateovi(run, podrucja, REPO):
+        if n == ime:
+            return status, detalj
+    return "NEMA", ""
+
+
+pod_osnova = {"agent_type": "test-agent", "schema": 6, "tools": {}, "bash_cmds": [],
+              "files_shell_written": [], "tests_run": True}
+
+st, _ = gate2({**pod_osnova, "files_written": [f"{REPO}/build/verify"]}, "područje")
+t("build/verify nije izlazak iz područja", st is True)
+st, _ = gate2({**pod_osnova, "files_written": [f"{REPO}/build/main-check/CMakeCache.txt"]},
+              "područje")
+t("build/main-check/… nije izlazak iz područja", st is True)
+st, _ = gate2({**pod_osnova, "files_written": [f"{REPO}/src/planner/plan.cpp"]}, "područje")
+t("NEG: src/ i dalje obara područje", st is False)
+st, _ = gate2({**pod_osnova, "files_written": [f"{REPO}/PLAN.md"]}, "područje")
+t("NEG: PLAN.md i dalje obara područje", st is False)
+st, _ = gate2({**pod_osnova, "files_written": [f"{REPO}/buildozer.cfg"]}, "područje")
+t("NEG: `buildozer.cfg` nije build/ direktorij", st is False)
+
+# --- 6. test_filtered mora preživjeti spoji() --------------------------------
+# Hook ga bilježi od v6, ali whitelist u spoji() ga nije prenosio, pa je gate
+# "testovi zeleni" brojeve filtriranog pokretanja uzimao kao puni suite.
+
+runovi, _ = er.spoji([
+    {"event": "agent_start", "agent_id": "a1", "agent_type": "test-agent", "ts": "t0"},
+    {"event": "agent_stop", "agent_id": "a1", "agent_type": "test-agent", "ts": "t1", "v": 6,
+     "tests_run": True, "test_counts": {"passed": 22, "failed": 1}, "test_filtered": True},
+])
+t("spoji() prenosi test_filtered=True", runovi[0].get("test_filtered") is True)
+
+runovi, _ = er.spoji([
+    {"event": "agent_stop", "agent_id": "a2", "agent_type": "test-agent", "ts": "t1", "v": 6,
+     "tests_run": True, "test_counts": {"passed": 851, "failed": 1}, "test_filtered": False},
+])
+t("spoji() prenosi i test_filtered=False (pad punog suitea ostaje pad)",
+   runovi[0].get("test_filtered") is False)
+
+# --- 7. token preusmjeravanja nije meta pisanja (popravak 2) ------------------
+# `sed -i.bak '…' tests/unit/x.cpp 2>&1; ls` davao je metu `2>` (prvi mogući završetak
+# bio je `&` iz `2>&1`), pa je gate padao na datoteci `2>`, a stvarnu metu promašio.
+
+mete, _ = ec.bash_write_targets(
+    "cd /repo && sed -i.bak 's/#include <cmath>/#include <cmath>\\n#include <functional>/' "
+    "tests/unit/x_test.cpp 2>&1; ls tests/unit/*.bak")
+t("token `2>` nije zabilježen kao meta pisanja",
+   not any(">" in p or "<" in p for p in mete))
+t("stvarna meta `sed -i` je i dalje zabilježena", "/repo/tests/unit/x_test.cpp" in mete)
+
+t("obično preusmjeravanje se i dalje bilježi",
+   ec.bash_write_targets("cd /repo && ./alat > out.txt")[0] == ["/repo/out.txt"])
+t("dopisivanje se i dalje bilježi",
+   ec.bash_write_targets("cd /repo && ./alat >> log.txt")[0] == ["/repo/log.txt"])
+# Poznato ograničenje (zatečeno, nije uvedeno popravkom): lookbehind `(?<![0-9<>&])`
+# isključuje `2>` i `&>`, pa meta preusmjeravanja stderr-a nije mjerena. Prošireno
+# bilježenje bi dalo lažne padove na log datotekama u korijenu repoa.
+t("poznato ograničenje: meta `2>` se ne bilježi",
+   ec.bash_write_targets("cd /repo && ./alat 2> greske.txt")[0] == [])
 
 # --- ispis -------------------------------------------------------------------
 
