@@ -6,8 +6,8 @@
 // redom; plan drži `const BoundExpr*` u bound naredbu, pa mora umrijeti prvi. Ništa od toga se
 // ne sprema u Impl: to je cijelo jamstvo "nema keša planova" (PLAN 8.6).
 //
-// Faza 11: granica naredbe (journal begin/commit/rollback) i zapis cataloga nakon DDL-a dolaze
-// u run(), jedino mjesto koje grana po vrsti naredbe.
+// Faza 11: granica naredbe (begin/commit/rollback) je u execute(). DDL commit točka je zapis
+// cataloga (storage.persistCatalog u ddl.cpp), prije commitStatement().
 
 #include <cstddef>
 #include <exception>

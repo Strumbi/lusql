@@ -2,6 +2,7 @@
 // Testni dvojnik broji pozive i može baciti iz svakog od njih.
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <memory>
 #include <new>
 #include <stdexcept>
@@ -105,6 +106,10 @@ class BoundaryStorage final : public StorageEngine {
     void rollbackStatement() noexcept override {
         ++sh_->rollback;
         sh_->events.push_back("rollback");
+    }
+    void persistCatalog(const std::vector<std::uint8_t>& bytes) override {
+        (void)bytes;
+        note("persistCatalog");
     }
 
   private:
@@ -296,25 +301,148 @@ TEST(EngineStatementBoundary, FailureInMiddleOfMultiRowDmlRollsBackOnce) {
     EXPECT_COUNTS(f, 1, 0, 1);
 }
 
-// Nalaz F2 (isključeno): DDL kojem commitStatement() pukne vraća Error, ali je Catalog već
-// zamijenjen (catalog = std::move(next) u ddl.cpp ide prije commita), pa tablica "postoji" iako je
-// naredba javila grešku. Očekuje se da neuspjela naredba ne mijenja ništa.
-TEST(EngineStatementBoundary, DISABLED_CreateTableWithFailedCommitLeavesNoTableInCatalog) {
+// ---- DDL commit točka (korak 11c.3): begin, <operacija>, persistCatalog, commit ----
+
+TEST(EngineStatementBoundary, DdlEventSequenceIsBeginOpPersistCatalogCommit) {
     Fixture f;
     f.setup();
-    f.sh->throwIn = "commit";
-    EXPECT_TRUE(std::holds_alternative<Error>(f.run("CREATE TABLE u (a INTEGER);")));
+    struct Case {
+        const char* sql;
+        const char* events;
+    };
+    for (const Case& c :
+         {Case{"CREATE TABLE u (a INTEGER);", "begin,createTable,persistCatalog,commit"},
+          Case{"ALTER TABLE t ADD COLUMN extra INTEGER;", "begin,addColumn,persistCatalog,commit"},
+          Case{"CREATE INDEX ix ON t(id) USING HASH;", "begin,createIndex,persistCatalog,commit"},
+          Case{"DROP TABLE t;", "begin,dropTable,persistCatalog,commit"}}) {
+        SCOPED_TRACE(c.sql);
+        const Result r = f.run(c.sql);
+        EXPECT_FALSE(std::holds_alternative<Error>(r));
+        EXPECT_EQ(f.sh->eventsText(), c.events);
+    }
+}
+
+TEST(EngineStatementBoundary, DropIfExistsOnMissingTableNeverCallsStorageOrPersistCatalog) {
+    Fixture f;
+    f.setup();
+    const Result r = f.run("DROP TABLE IF EXISTS nope;");
+    EXPECT_FALSE(std::holds_alternative<Error>(r));
+    EXPECT_EQ(f.sh->eventsText(), "begin,commit");
+}
+
+TEST(EngineStatementBoundary, DropIfExistsOnExistingTablePersistsCatalog) {
+    Fixture f;
+    f.setup();
+    const Result r = f.run("DROP TABLE IF EXISTS t;");
+    EXPECT_FALSE(std::holds_alternative<Error>(r));
+    EXPECT_EQ(f.sh->eventsText(), "begin,dropTable,persistCatalog,commit");
+}
+
+TEST(EngineStatementBoundary, SemanticDdlErrorsProduceNoEventsAtAll) {
+    Fixture f;
+    f.setup();
+    for (const char* sql :
+         {"CREATE TABLE t (x INTEGER);", "DROP TABLE nope;", "ALTER TABLE nope ADD COLUMN c TEXT;",
+          "ALTER TABLE t ADD COLUMN id TEXT;", "CREATE INDEX ix ON nope(id) USING HASH;",
+          "CREATE INDEX ix ON t(nocol) USING HASH;"}) {
+        SCOPED_TRACE(sql);
+        EXPECT_TRUE(std::holds_alternative<Error>(f.run(sql)));
+        EXPECT_TRUE(f.sh->events.empty()) << f.sh->eventsText();
+    }
+}
+
+TEST(EngineStatementBoundary, DmlNeverCallsPersistCatalog) {
+    Fixture f;
+    f.setup();
+    for (const char* sql : {"INSERT INTO t VALUES (3,'c');", "UPDATE t SET n='z' WHERE id=1;",
+                            "DELETE FROM t WHERE id=2;", "SELECT * FROM t;"}) {
+        SCOPED_TRACE(sql);
+        EXPECT_FALSE(std::holds_alternative<Error>(f.run(sql)));
+        EXPECT_EQ(f.sh->eventsText().find("persistCatalog"), std::string::npos)
+            << f.sh->eventsText();
+    }
+}
+
+// Zamjena za raniji nalaz F2: pad persistCatalog-a (commit točke) ostavlja Catalog netaknut.
+TEST(EngineStatementBoundary, CreateTableWithFailedPersistCatalogLeavesNoTableInCatalog) {
+    Fixture f;
+    f.setup();
+    f.sh->throwIn = "persistCatalog";
+    const Result r = f.run("CREATE TABLE u (a INTEGER);");
+    ASSERT_TRUE(std::holds_alternative<Error>(r));
+    EXPECT_EQ(std::get<Error>(r).kind, ErrorKind::Internal);
+    EXPECT_EQ(f.sh->eventsText(), "begin,createTable,persistCatalog,rollback");
+    EXPECT_EQ(f.engine.tables(), std::vector<std::string>{"t"});
+    EXPECT_TRUE(std::holds_alternative<Error>(f.engine.describe("u")));
     f.sh->throwIn.clear();
     EXPECT_TRUE(std::holds_alternative<Error>(f.run("SELECT * FROM u;")));
 }
 
-TEST(EngineStatementBoundary, DISABLED_DropTableWithFailedCommitKeepsTableInCatalog) {
+TEST(EngineStatementBoundary, DropTableWithFailedPersistCatalogKeepsTableInCatalog) {
+    Fixture f;
+    f.setup();
+    f.sh->throwIn = "persistCatalog";
+    const Result r = f.run("DROP TABLE t;");
+    ASSERT_TRUE(std::holds_alternative<Error>(r));
+    EXPECT_EQ(f.sh->eventsText(), "begin,dropTable,persistCatalog,rollback");
+    EXPECT_EQ(f.engine.tables(), std::vector<std::string>{"t"});
+    EXPECT_TRUE(std::holds_alternative<TableInfo>(f.engine.describe("t")));
+}
+
+TEST(EngineStatementBoundary, AlterWithFailedPersistCatalogKeepsOldColumns) {
+    Fixture f;
+    f.setup();
+    f.sh->throwIn = "persistCatalog";
+    const Result r = f.run("ALTER TABLE t ADD COLUMN extra INTEGER;");
+    ASSERT_TRUE(std::holds_alternative<Error>(r));
+    EXPECT_EQ(f.sh->eventsText(), "begin,addColumn,persistCatalog,rollback");
+    const auto info = f.engine.describe("t");
+    ASSERT_TRUE(std::holds_alternative<TableInfo>(info));
+    const std::vector<ColumnInfo> expected{{"id", Type::Integer}, {"n", Type::Text}};
+    EXPECT_EQ(std::get<TableInfo>(info).columns, expected);
+}
+
+TEST(EngineStatementBoundary, CreateIndexWithFailedPersistCatalogLeavesNoIndexInCatalog) {
+    Fixture f;
+    f.setup();
+    f.sh->throwIn = "persistCatalog";
+    const Result r = f.run("CREATE INDEX ix ON t(id) USING HASH;");
+    ASSERT_TRUE(std::holds_alternative<Error>(r));
+    EXPECT_EQ(f.sh->eventsText(), "begin,createIndex,persistCatalog,rollback");
+    const auto info = f.engine.describe("t");
+    ASSERT_TRUE(std::holds_alternative<TableInfo>(info));
+    EXPECT_TRUE(std::get<TableInfo>(info).indexes.empty());
+}
+
+TEST(EngineStatementBoundary, PersistCatalogBadAllocAlsoBecomesErrorAndKeepsCatalog) {
+    Fixture f;
+    f.setup();
+    f.sh->throwIn = "persistCatalog";
+    f.sh->throwBadAlloc = true;
+    Result r;
+    EXPECT_NO_THROW(r = f.run("CREATE TABLE u (a INTEGER);"));
+    EXPECT_TRUE(std::holds_alternative<Error>(r));
+    EXPECT_EQ(f.sh->eventsText(), "begin,createTable,persistCatalog,rollback");
+    EXPECT_EQ(f.engine.tables(), std::vector<std::string>{"t"});
+}
+
+// Zaključava da se Catalog NE vraća nakon commit točke: commitStatement() poslije uspješnog
+// persistCatalog-a može pasti (npr. fsync), ali je DDL na disku, pa memorija mora s njim
+// ostati usklađena. Povrat bi razišao Catalog u memoriji i catalog.bin.
+TEST(EngineStatementBoundary, CommitFailureAfterCatalogPersistKeepsCommittedCatalog) {
     Fixture f;
     f.setup();
     f.sh->throwIn = "commit";
-    EXPECT_TRUE(std::holds_alternative<Error>(f.run("DROP TABLE t;")));
-    f.sh->throwIn.clear();
-    EXPECT_FALSE(std::holds_alternative<Error>(f.run("SELECT * FROM t;")));
+    const Result r = f.run("CREATE TABLE u (a INTEGER);");
+    ASSERT_TRUE(std::holds_alternative<Error>(r));
+    EXPECT_EQ(f.sh->eventsText(), "begin,createTable,persistCatalog,commit,rollback");
+    const std::vector<std::string> expected{"t", "u"};
+    EXPECT_EQ(f.engine.tables(), expected);
+
+    // Isto za DROP: commit pada nakon persista, tablice nema.
+    f.sh->throwIn = "commit";
+    ASSERT_TRUE(std::holds_alternative<Error>(f.run("DROP TABLE t;")));
+    EXPECT_EQ(f.engine.tables(), std::vector<std::string>{"u"});
 }
 
 } // namespace

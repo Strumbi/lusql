@@ -484,5 +484,55 @@ TEST_F(AtomicTest, ParentEnvironmentIsUntouchedByChild) {
     EXPECT_EQ(slurp("catalog.bin"), "R");
 }
 
+// ---------------------------------------------------------------- removeOrphanTableFiles (11c.3)
+
+std::vector<std::string> namesIn(const fs::path& dir) {
+    std::vector<std::string> names;
+    for (const auto& e : fs::directory_iterator(dir))
+        names.push_back(e.path().filename().string());
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+TEST_F(AtomicTest, RemoveOrphanTableFilesDeletesOnlyUnreferencedCanonicalTables) {
+    for (const char* n : {"1.tbl", "2.tbl", "5.tbl"})
+        put(n, "t");
+    const auto removed = dbdir::removeOrphanTableFiles(root_, {1, 5});
+    EXPECT_EQ(removed, std::vector<TableId>{2});
+    EXPECT_EQ(namesIn(root_), (std::vector<std::string>{"1.tbl", "5.tbl"}));
+}
+
+TEST_F(AtomicTest, RemoveOrphanTableFilesLeavesEverythingElseAlone) {
+    for (const char* n : {"01.tbl", "x.tbl", "0.tbl", "catalog.bin", "catalog.tmp", "journal",
+                          "lock", "7.tmp", "3.tbl.tmp", "notes.txt"})
+        put(n, "keep me");
+    put("4.tbl", "orphan");
+    const auto removed = dbdir::removeOrphanTableFiles(root_, {});
+    EXPECT_EQ(removed, std::vector<TableId>{4});
+    EXPECT_EQ(namesIn(root_),
+              (std::vector<std::string>{"0.tbl", "01.tbl", "3.tbl.tmp", "7.tmp", "catalog.bin",
+                                        "catalog.tmp", "journal", "lock", "notes.txt", "x.tbl"}));
+    EXPECT_EQ(slurp("01.tbl"), "keep me");
+}
+
+TEST_F(AtomicTest, RemoveOrphanTableFilesReturnsIdsAscending) {
+    for (const char* n : {"10.tbl", "2.tbl", "33.tbl", "4.tbl"})
+        put(n, "t");
+    const auto removed = dbdir::removeOrphanTableFiles(root_, {4});
+    EXPECT_EQ(removed, (std::vector<TableId>{2, 10, 33}));
+    EXPECT_EQ(namesIn(root_), std::vector<std::string>{"4.tbl"});
+}
+
+TEST_F(AtomicTest, RemoveOrphanTableFilesEmptyDirAndKeepWithoutFileAreFine) {
+    EXPECT_TRUE(dbdir::removeOrphanTableFiles(root_, {}).empty());
+    EXPECT_TRUE(dbdir::removeOrphanTableFiles(root_, {1, 2, 3}).empty()); // id-evi bez datoteka
+    put("9.tbl", "t");
+    EXPECT_TRUE(dbdir::removeOrphanTableFiles(root_, {9, 100}).empty());
+    EXPECT_TRUE(exists("9.tbl"));
+    // Idempotentno: drugi poziv nema što brisati.
+    EXPECT_EQ(dbdir::removeOrphanTableFiles(root_, {}), std::vector<TableId>{9});
+    EXPECT_TRUE(dbdir::removeOrphanTableFiles(root_, {}).empty());
+}
+
 } // namespace
 } // namespace lusql

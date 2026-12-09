@@ -33,6 +33,7 @@ add_executable(lusql_tests
   unit/engine_errors_test.cpp
   unit/engine_explain_test.cpp
   unit/engine_meta_test.cpp
+  unit/engine_persistent_ddl_test.cpp
   unit/engine_statement_boundary_test.cpp
   unit/engine_storage_stats_test.cpp
   unit/journal_test.cpp

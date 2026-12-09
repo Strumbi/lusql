@@ -6,6 +6,7 @@
 #include "index/index.h"
 #include "lusql/error.h"
 #include "storage/db_dir.h"
+#include "storage/fault.h"
 #include "storage/in_memory_storage.h"
 
 #include <gtest/gtest.h>
@@ -13,6 +14,7 @@
 #include <unistd.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -1058,38 +1060,262 @@ TEST_F(PersistentStorageTest, RecoverFromJournalWithoutJournalIsNoOp) {
 }
 
 // =====================================================================================
-// Poznati nalaz (DDL nije dio rollbacka) -- isključeno dok se ne odluči o ponašanju
+// DDL u rollbacku (nalaz F1, korak 11c.3): do persistCatalog() rollback poništava DDL, nakon
+// njega ga više ne dira. Redoslijed poništavanja je obrnut.
 // =====================================================================================
 
-// Reproducer za nalaz F1: createTable unutar naredbe koja se vrati ostavlja "sablasnu" tablicu u
-// storageu, pa ponovno stvaranje istog id-a (Catalog ne troši id pri neuspjehu) puca.
-TEST_F(PersistentStorageTest, DISABLED_RolledBackCreateTableLeavesNoTable) {
+// Postavlja varijablu okoline za fault injection samo dok objekt živi.
+class EnvGuard {
+  public:
+    EnvGuard(const char* name, const char* value) : name_(name) { ::setenv(name, value, 1); }
+    ~EnvGuard() {
+        ::unsetenv(name_);
+        // Poziv s nepostavljenom varijablom resetira brojač pogodaka (ugovor fault.h); bez toga
+        // sljedeći test s istom vrijednošću nasljeđuje potrošen brojač i točka ne okida.
+        fault::crashPoint("reset");
+        try {
+            fault::failPoint("reset");
+        } catch (...) {
+        }
+    }
+    EnvGuard(const EnvGuard&) = delete;
+    EnvGuard& operator=(const EnvGuard&) = delete;
+
+  private:
+    const char* name_;
+};
+
+std::vector<std::uint8_t> bytesOf(const std::string& s) {
+    return std::vector<std::uint8_t>(s.begin(), s.end());
+}
+
+TEST_F(PersistentStorageTest, RolledBackCreateTableLeavesNoTable) {
     auto s = open();
     s->beginStatement();
     s->createTable(7, {Type::Integer});
     s->rollbackStatement();
+    EXPECT_FALSE(fs::exists(tbl(7)));
+    EXPECT_THROW(s->rowCount(7), InternalError); // tablice nema
     EXPECT_NO_THROW(s->createTable(7, {Type::Integer}));
 }
 
-// Reproducer za nalaz F1: addColumn se ne poništava rollbackom, pa shema storagea ostaje šira od
-// cataloga.
-TEST_F(PersistentStorageTest, DISABLED_RolledBackAddColumnRestoresSchemaWidth) {
+TEST_F(PersistentStorageTest, RolledBackAddColumnRestoresSchemaWidth) {
     auto s = open();
     s->createTable(kT, {Type::Integer});
-    s->beginStatement();
+    s->beginStatement(); // createTable bez granica: implicitno potvrđen
     s->addColumn(kT, Type::Text);
     s->rollbackStatement();
     EXPECT_NO_THROW(s->insert(kT, Row{makeInt(1)}));
+    EXPECT_THROW(s->insert(kT, Row{makeInt(2), makeText("x")}), LusqlError);
+    EXPECT_EQ(s->rowCount(kT), 1u);
 }
 
-// Reproducer za nalaz F1: createIndex se ne poništava rollbackom.
-TEST_F(PersistentStorageTest, DISABLED_RolledBackCreateIndexRemovesIndex) {
-    auto s = open();
-    s->createTable(kT, {Type::Integer});
+TEST_F(PersistentStorageTest, RolledBackCreateIndexRemovesIndex) {
+    auto s = populated(60, 256);
     s->beginStatement();
-    s->createIndex(kT, "ix", 0, IndexKind::Hash);
+    s->createIndex(kT, "ix_extra", 0, IndexKind::BTree);
+    EXPECT_NO_THROW(s->index(kT, "ix_extra"));
     s->rollbackStatement();
-    EXPECT_THROW(s->index(kT, "ix"), InternalError);
+    EXPECT_THROW(s->index(kT, "ix_extra"), InternalError);
+    expectAllIndexesMatch(*s); // ostali indeksi i dalje odgovaraju scanu
+    EXPECT_NO_THROW(s->createIndex(kT, "ix_extra", 0, IndexKind::BTree)); // ime je opet slobodno
+}
+
+TEST_F(PersistentStorageTest, PersistCatalogWritesAtomicallyAndLeavesNoTmp) {
+    auto s = open();
+    s->beginStatement();
+    s->createTable(kT, kTypes);
+    const auto first = bytesOf("catalog-v1");
+    s->persistCatalog(first);
+    const auto onDisk = dbdir::readFile(dir_ / dbdir::kCatalogFile);
+    ASSERT_TRUE(onDisk.has_value());
+    EXPECT_EQ(*onDisk, first);
+    EXPECT_FALSE(fs::exists(dir_ / dbdir::kCatalogTmpFile));
+    s->commitStatement();
+
+    // Druga naredba zamjenjuje sadržaj cijelom novom verzijom.
+    s->beginStatement();
+    s->addColumn(kT, Type::Text);
+    const auto second = bytesOf("catalog-v2-longer-content");
+    s->persistCatalog(second);
+    s->commitStatement();
+    EXPECT_EQ(*dbdir::readFile(dir_ / dbdir::kCatalogFile), second);
+    EXPECT_FALSE(fs::exists(dir_ / dbdir::kCatalogTmpFile));
+}
+
+TEST_F(PersistentStorageTest, RollbackAfterPersistCatalogDoesNotUndoDdl) {
+    auto s = open();
+    s->beginStatement();
+    s->createTable(7, {Type::Integer});
+    s->persistCatalog(bytesOf("c1"));
+    s->rollbackStatement();
+    EXPECT_NO_THROW(s->insert(7, Row{makeInt(1)})); // tablica je ostala
+    EXPECT_THROW(s->createTable(7, {Type::Integer}), InternalError);
+
+    // addColumn + createIndex nakon persista također ostaju.
+    s->beginStatement();
+    s->addColumn(7, Type::Text);
+    s->createIndex(7, "ix", 0, IndexKind::Hash);
+    s->persistCatalog(bytesOf("c2"));
+    s->rollbackStatement();
+    EXPECT_NO_THROW(s->index(7, "ix"));
+    EXPECT_NO_THROW(s->insert(7, Row{makeInt(2), makeText("a")})); // nova širina
+    EXPECT_EQ(s->index(7, "ix").lookup(makeInt(2)).size(), 1u);
+}
+
+TEST_F(PersistentStorageTest, DropThenPersistCatalogThenRollbackKeepsTableGoneAndRemovesFile) {
+    auto s = populated(20, 256, false);
+    ASSERT_TRUE(fs::exists(tbl()));
+    s->beginStatement();
+    s->dropTable(kT);
+    s->persistCatalog(bytesOf("no-tables"));
+    s->rollbackStatement();
+    EXPECT_FALSE(s->poisoned());
+    EXPECT_THROW(s->rowCount(kT), InternalError);
+    EXPECT_FALSE(fs::exists(tbl()));
+    EXPECT_FALSE(fs::exists(jpath()));
+}
+
+TEST_F(PersistentStorageTest, FailedUnlinkAfterPersistCatalogIsSwallowedAndLeavesOrphan) {
+    auto s = populated(20, 256, false);
+    s->beginStatement();
+    s->dropTable(kT);
+    s->persistCatalog(bytesOf("no-tables"));
+    {
+        EnvGuard fail("LUSQL_FAIL_AT", "drop_unlink");
+        EXPECT_NO_THROW(s->commitStatement());
+    }
+    EXPECT_FALSE(s->poisoned());
+    EXPECT_THROW(s->rowCount(kT), InternalError); // tablice nema u memoriji
+    EXPECT_TRUE(fs::exists(tbl()));               // datoteka je siroče
+    EXPECT_FALSE(fs::exists(jpath()));
+
+    const auto removed = dbdir::removeOrphanTableFiles(dir_, {});
+    EXPECT_EQ(removed, std::vector<TableId>{kT});
+    EXPECT_FALSE(fs::exists(tbl()));
+}
+
+TEST_F(PersistentStorageTest, FailedUnlinkBeforePersistCatalogStillThrowsFromCommit) {
+    // Kontrola: bez persistCatalog (npr. DML naredba s dropom u istoj naredbi) unlink greška
+    // nije progutana, jer Catalog još nije potvrdio DDL.
+    auto s = populated(5, 256, false);
+    s->beginStatement();
+    s->dropTable(kT);
+    {
+        EnvGuard fail("LUSQL_FAIL_AT", "drop_unlink");
+        EXPECT_THROW(s->commitStatement(), InternalError);
+    }
+    s->rollbackStatement();
+    EXPECT_EQ(s->rowCount(kT), 5u); // tablica vraćena
+}
+
+TEST_F(PersistentStorageTest, CatalogWriteFailureKeepsOldBytesAndRollbackRemovesTable) {
+    auto s = open();
+    s->beginStatement();
+    s->createTable(1, {Type::Integer});
+    const auto oldBytes = bytesOf("catalog-old");
+    s->persistCatalog(oldBytes);
+    s->commitStatement();
+
+    s->beginStatement();
+    s->createTable(2, {Type::Integer});
+    {
+        EnvGuard fail("LUSQL_FAIL_AT", "catalog_write");
+        EXPECT_THROW(s->persistCatalog(bytesOf("catalog-new")), InternalError);
+    }
+    EXPECT_EQ(*dbdir::readFile(dir_ / dbdir::kCatalogFile), oldBytes);
+    EXPECT_FALSE(fs::exists(dir_ / dbdir::kCatalogTmpFile));
+    s->rollbackStatement();
+    EXPECT_THROW(s->rowCount(2), InternalError);
+    EXPECT_NO_THROW(s->rowCount(1));
+    EXPECT_NO_THROW(s->createTable(2, {Type::Integer})); // nema "sablasne" tablice
+}
+
+TEST_F(PersistentStorageTest, PersistCatalogWithUncommittedRowChangesIsRejected) {
+    auto s = populated(5, 256, false);
+    s->beginStatement();
+    s->insert(kT, mkRow(900));
+    const std::string msg = outcome([&] { s->persistCatalog(bytesOf("x")); });
+    EXPECT_EQ(msg, "internal error: storage: catalog persisted with uncommitted row changes");
+    EXPECT_FALSE(dbdir::readFile(dir_ / dbdir::kCatalogFile).has_value()); // ništa nije zapisano
+    s->rollbackStatement();
+    EXPECT_EQ(s->rowCount(kT), 5u);
+}
+
+// createIndex + addColumn + dropTable nad postojećom tablicom u jednoj naredbi: poništavanje
+// obrnutim redom vraća tablicu (retke, staru širinu) bez novog indeksa.
+TEST_F(PersistentStorageTest, RollbackUndoesCreateIndexAddColumnDropInReverseOrder) {
+    auto s = populated(60, 256);
+    const auto base = drain(*s, kT);
+    s->beginStatement();
+    s->createIndex(kT, "ix_new", 0, IndexKind::Hash);
+    s->addColumn(kT, Type::Text);
+    s->dropTable(kT);
+    s->rollbackStatement();
+    EXPECT_FALSE(s->poisoned());
+    EXPECT_TRUE(fs::exists(tbl())); // datoteka nikad nije obrisana
+    EXPECT_THROW(s->index(kT, "ix_new"), InternalError);
+    EXPECT_TRUE(drain(*s, kT) == base);
+    expectAllIndexesMatch(*s);
+    EXPECT_THROW(s->insert(kT, Row{makeInt(1), makeText("x"), makeInt(1), makeText("y")}),
+                 LusqlError); // stara širina
+    EXPECT_NO_THROW(s->insert(kT, mkRow(70000)));
+}
+
+// BUG (nalaz za storage-agenta, vidi izvještaj): createTable + dropTable istog id-a u jednoj
+// naredbi pa rollback. Poništavanje DroppedTable premjesti Table iz pendingDrops_ natrag
+// (d.second postaje null), CreatedTable ga zatim obriše, a petlja "vrati dropane tablice" u
+// rollbackStatement emplace-a null unique_ptr pod id 7; reloadTable(7) tada dereferencira null
+// (persistent_storage.cpp, grana !ddlCommitted_ u rollbackStatement). Engine ne može doći do ovog
+// slučaja (jedan DDL po naredbi), ali ugovor u storage_engine.h to dopušta. Isključeno dok se ne
+// popravi; makni DISABLED_ nakon popravka.
+TEST_F(PersistentStorageTest, RollbackOfCreateTableThenDropTableLeavesNoTable) {
+    auto s = open();
+    s->beginStatement();
+    s->createTable(7, {Type::Integer});
+    s->dropTable(7);
+    s->rollbackStatement();
+    EXPECT_FALSE(s->poisoned());
+    EXPECT_THROW(s->rowCount(7), InternalError);
+    EXPECT_FALSE(fs::exists(tbl(7)));
+    EXPECT_NO_THROW(s->createTable(7, {Type::Integer})); // id je slobodan
+    EXPECT_NO_THROW(s->insert(7, Row{makeInt(1)}));
+}
+
+// Hvata grešku ako bi se rebuild indeksa izveo prije uklanjanja stupca/indeksa: u istoj naredbi
+// ima i izmjena redaka, pa rollback doista obnavlja indekse.
+TEST_F(PersistentStorageTest, RollbackRemovesAddedColumnAndIndexBeforeRebuildingOthers) {
+    auto s = populated(100, 256);
+    const auto base = drain(*s, kT);
+    s->beginStatement();
+    mutateHeavily(*s); // dira retke => rollback radi reloadTable
+    s->addColumn(kT, Type::Text);
+    s->createIndex(kT, "ix_new", 3, IndexKind::BTree);
+    s->rollbackStatement();
+    EXPECT_FALSE(s->poisoned());
+    EXPECT_THROW(s->index(kT, "ix_new"), InternalError);
+    EXPECT_TRUE(drain(*s, kT) == base);
+    expectAllIndexesMatch(*s);
+    // Širina je stara: red od 3 stupca prolazi, od 4 ne.
+    EXPECT_NO_THROW(s->insert(kT, mkRow(70000)));
+    EXPECT_THROW(s->insert(kT, Row{makeInt(1), makeText("x"), makeInt(1), makeText("y")}),
+                 LusqlError);
+    expectAllIndexesMatch(*s);
+}
+
+// Isto, bez izmjena redaka (nema reloadTable): stanje i dalje mora biti staro.
+TEST_F(PersistentStorageTest, RollbackOfAddColumnAndIndexWithoutRowChanges) {
+    auto s = populated(60, 256);
+    const auto base = drain(*s, kT);
+    s->beginStatement();
+    s->addColumn(kT, Type::Text);
+    s->createIndex(kT, "ix_new", 3, IndexKind::Hash);
+    s->rollbackStatement();
+    EXPECT_THROW(s->index(kT, "ix_new"), InternalError);
+    EXPECT_TRUE(drain(*s, kT) == base);
+    expectAllIndexesMatch(*s);
+    EXPECT_THROW(s->insert(kT, Row{makeInt(1), makeText("x"), makeInt(1), makeText("y")}),
+                 LusqlError);
 }
 
 } // namespace

@@ -91,6 +91,26 @@ std::vector<TableId> listTableFiles(const std::filesystem::path& dir) {
     return ids;
 }
 
+std::vector<TableId> removeOrphanTableFiles(const std::filesystem::path& dir,
+                                            const std::vector<TableId>& keep) {
+    std::vector<TableId> removed;
+    for (TableId id : listTableFiles(dir)) { // samo kanonska imena, uzlazno
+        if (std::find(keep.begin(), keep.end(), id) != keep.end())
+            continue;
+        const std::filesystem::path path = dir / tableFileName(id);
+        if (::unlink(path.c_str()) != 0) {
+            if (errno == ENOENT)
+                continue;
+            throw errors::internal("storage: I/O error: unlink " + path.string() + ": " +
+                                   errnoText(errno));
+        }
+        removed.push_back(id);
+    }
+    if (!removed.empty())
+        syncDir(dir);
+    return removed;
+}
+
 std::optional<std::vector<std::uint8_t>> readFile(const std::filesystem::path& path) {
     Fd fd(::open(path.c_str(), O_RDONLY));
     if (fd.get() < 0) {

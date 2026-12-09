@@ -542,6 +542,19 @@ TEST_F(InMemoryStorageTest, RowCountUnchangedByUpdateEvenWhenRowGrows) {
     EXPECT_EQ(drain(s, kT).size(), 2u);
 }
 
+// DDL commit točka (11c.3): InMemoryStorage nema što trajno spremiti, pa je persistCatalog no-op.
+TEST_F(InMemoryStorageTest, PersistCatalogIsNoOpAndNeverThrows) {
+    const std::vector<std::uint8_t> bytes{1, 2, 3};
+    EXPECT_NO_THROW(s.persistCatalog(bytes));
+    EXPECT_NO_THROW(s.persistCatalog({}));
+    s.createTable(kT, {Type::Integer});
+    s.insert(kT, intRow(1));
+    EXPECT_NO_THROW(s.persistCatalog(bytes)); // i uz podatke
+    EXPECT_EQ(s.rowCount(kT), 1u);
+    s.rollbackStatement(); // no-op ne mijenja ni rollback
+    EXPECT_EQ(s.rowCount(kT), 1u);
+}
+
 TEST_F(InMemoryStorageTest, RowCountUnchangedByAddColumnAndShortRows) {
     s.createTable(kT, {Type::Integer});
     s.insert(kT, intRow(1));

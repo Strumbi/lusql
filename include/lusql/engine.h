@@ -15,6 +15,7 @@
 // - Sve semantičke greške nastaju prije nego executor dotakne ijedan red.
 // - Nakon greške Engine radi dalje; DDL je atomaran, INSERT/UPDATE se kompenziraju, a DELETE koji
 //   pukne u fazi primjene je dokumentirano ograničenje do journala u fazi 11.
+// - DDL commit točka je atomaran zapis cataloga (faza 11); do tada ga rollback naredbe poništava.
 // - Nije thread-safe.
 
 #include <cstddef>

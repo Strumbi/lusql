@@ -10,7 +10,9 @@
 // Stanje se čita isključivo s diska (SIGKILL ne radi flush stdio-a).
 #include "storage/persistent_storage.h"
 
+#include "catalog/catalog.h"
 #include "index/index.h"
+#include "lusql/engine.h"
 #include "lusql/error.h"
 #include "storage/db_dir.h"
 
@@ -26,14 +28,17 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <variant>
 #include <vector>
 
 extern char** environ;
@@ -336,8 +341,64 @@ Scenario scenarioFromSpec(const std::string& spec) {
     throw std::runtime_error("unknown scenario spec: " + spec);
 }
 
+// ---- DDL scenariji (korak 11c.3): Engine nad PersistentStorage-om u djetetu ----
+
+struct DdlScenario {
+    std::vector<std::string> seed; // izvršava se bez pada
+    std::string op;                // izvršava se s LUSQL_CRASH_AT postavljenim tik prije
+};
+
+const char* const kSeedA[] = {"CREATE TABLE a (id INTEGER, n TEXT);",
+                              "INSERT INTO a VALUES (1,'x'),(2,'y'),(3,NULL);"};
+
+DdlScenario ddlScenarioFromName(const std::string& name) {
+    DdlScenario sc;
+    sc.seed.assign(std::begin(kSeedA), std::end(kSeedA));
+    if (name == "create") {
+        sc.op = "CREATE TABLE u (x INTEGER);";
+    } else if (name == "drop") {
+        sc.seed.push_back("CREATE TABLE b (k INTEGER);");
+        sc.seed.push_back("INSERT INTO b VALUES (10),(20);");
+        sc.op = "DROP TABLE a;";
+    } else if (name == "alter") {
+        sc.op = "ALTER TABLE a ADD COLUMN extra TEXT;";
+    } else if (name == "index") {
+        sc.seed.push_back("CREATE INDEX ix_old ON a(n) USING BTREE;");
+        sc.op = "CREATE INDEX ix ON a(id) USING HASH;";
+    } else {
+        throw std::runtime_error("unknown ddl scenario: " + name);
+    }
+    return sc;
+}
+
+// Dijete: Engine nad svježim PersistentStorage-om; seed bez pada, pa LUSQL_CRASH_AT tik prije
+// naredbe koja se ubija (točka "-" = bez pada, kontrola). Brojač pogodaka počinje od 1 jer se
+// vrijednost varijable mijenja iz "nepostavljeno" u točku.
+int runDdlJob(const fs::path& dir, std::size_t cap, const std::string& scenario,
+              const std::string& point) {
+    const DdlScenario sc = ddlScenarioFromName(scenario);
+    auto storage = std::make_unique<PersistentStorage>(dir, cap);
+    storage->recoverFromJournal();
+    Engine engine(std::move(storage));
+    for (const std::string& sql : sc.seed) {
+        if (std::holds_alternative<Error>(engine.execute(sql))) {
+            std::fprintf(stderr, "ddl child: seed failed: %s\n", sql.c_str());
+            return 5;
+        }
+    }
+    if (point != "-")
+        ::setenv("LUSQL_CRASH_AT", point.c_str(), 1);
+    const Result r = engine.execute(sc.op);
+    if (const auto* e = std::get_if<Error>(&r)) {
+        std::fprintf(stderr, "ddl child: op failed: %s\n", e->message.c_str());
+        return 6;
+    }
+    return 0;
+}
+
 // Tijelo djeteta, izvršava se u NOVOM procesu (fork + execve, vidi CrashTest::runJob).
 //   op|<dir>|<cap>|<spec>   otvori bazu i izvrši naredbu scenarija u jednoj naredbi
+//   ddl|<dir>|<cap>|<ime>|<točka>  Engine: seed pa DDL naredba s padom na točki
 //   recover|<dir>|<cap>|-   samo recoverFromJournal()
 // Izlazi s _exit (nikad povratkom u gtest). Pad dolazi iz LUSQL_CRASH_AT u okolini procesa.
 void runJobBody(const std::string& job) {
@@ -352,6 +413,8 @@ void runJobBody(const std::string& job) {
             s->beginStatement();
             sc.op(*s);
             s->commitStatement();
+        } else if (p.at(0) == "ddl") {
+            code = runDdlJob(dir, cap, p.at(3), p.at(4));
         } else if (p.at(0) == "recover") {
             PersistentStorage s(dir, cap);
             s.recoverFromJournal();
@@ -947,6 +1010,256 @@ INSTANTIATE_TEST_SUITE_P(Points, CrashNewTable,
                              std::replace(n.begin(), n.end(), ':', '_');
                              return n;
                          });
+
+// =====================================================================================
+// C5. DDL i commit točka cataloga (korak 11c.3): pad oko rename-a catalog.bin
+//   catalog_tmp_written = novi catalog je u catalog.tmp, ali još nije preimenovan => staro stanje
+//   catalog_renamed     = catalog.bin je zamijenjen, a storage naredba nije dovršena => novo stanje
+// Dijete izvršava Engine nad PersistentStorage-om (seed bez pada, pa DDL s padom). Roditelj
+// otvara bazu kao pri pokretanju: removeStaleTmp, catalog.bin, attachTable po cataloguu, indeksi.
+// =====================================================================================
+
+struct OpenedDisk {
+    std::optional<Catalog> catalog;
+    std::unique_ptr<PersistentStorage> storage;
+};
+
+// Redoslijed pokretanja iz §9 (bez Enginea, kojeg još nije moguće pokrenuti nad postojećom bazom).
+OpenedDisk openFromCatalog(const fs::path& dir) {
+    OpenedDisk o;
+    dbdir::removeStaleTmp(dir);
+    const auto bytes = dbdir::readFile(dir / dbdir::kCatalogFile);
+    if (!bytes)
+        return o;
+    o.catalog = Catalog::deserialize(*bytes);
+    o.storage = std::make_unique<PersistentStorage>(dir, kCap);
+    o.storage->recoverFromJournal();
+    for (const TableSchema* t : o.catalog->tables()) {
+        std::vector<Type> types;
+        for (const ColumnDef& c : t->columns)
+            types.push_back(c.type);
+        o.storage->attachTable(t->id, std::move(types));
+        for (const IndexDef& d : t->indexes)
+            o.storage->createIndex(t->id, d.name, *t->columnIndex(d.column), d.kind);
+    }
+    return o;
+}
+
+std::vector<std::string> tableNames(const Catalog& c) {
+    std::vector<std::string> names;
+    for (const TableSchema* t : c.tables())
+        names.push_back(t->name);
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+std::vector<Row> rowsOf(StorageEngine& s, TableId id) {
+    std::vector<Row> out;
+    for (auto& item : drain(s, id))
+        out.push_back(item.second);
+    return out;
+}
+
+std::vector<TableId> tblFiles(const fs::path& dir) {
+    return dbdir::listTableFiles(dir);
+}
+
+const std::vector<Row> kRowsA{
+    {makeInt(1), makeText("x")}, {makeInt(2), makeText("y")}, {makeInt(3), Value{kNull}}};
+
+class CrashDdl : public CrashTest {
+  protected:
+    void fresh() {
+        std::error_code ec;
+        fs::remove_all(db_, ec);
+        fs::create_directories(db_);
+    }
+    // point == "-" je kontrola bez pada. Vraća true ako je ishod očekivan.
+    ::testing::AssertionResult run(const std::string& scenario, const std::string& point) {
+        fresh();
+        const int st = runJob("", "ddl|" + db_.string() + "|" + std::to_string(kCap) + "|" +
+                                      scenario + "|" + point);
+        return point == "-" ? exitedClean(st) : killed(st);
+    }
+
+    // ---- CREATE TABLE ----
+    void verifyCreate(bool applied) {
+        auto o = openFromCatalog(db_);
+        ASSERT_TRUE(o.catalog.has_value());
+        EXPECT_FALSE(fs::exists(db_ / dbdir::kCatalogTmpFile));
+        const std::vector<std::string> wantNames =
+            applied ? std::vector<std::string>{"a", "u"} : std::vector<std::string>{"a"};
+        EXPECT_EQ(tableNames(*o.catalog), wantNames);
+        const TableId idA = o.catalog->findTable("a")->id;
+        EXPECT_EQ(rowsOf(*o.storage, idA), kRowsA);
+        EXPECT_EQ(tblFiles(db_), std::vector<TableId>{idA}); // CREATE TABLE ne stvara .tbl
+        if (applied) {
+            const TableSchema* u = o.catalog->findTable("u");
+            ASSERT_NE(u, nullptr);
+            EXPECT_EQ(o.storage->rowCount(u->id), 0u);
+            EXPECT_TRUE(drain(*o.storage, u->id).empty());
+            EXPECT_FALSE(fs::exists(db_ / dbdir::tableFileName(u->id)));
+            // Tablica je uporabljiva: prvi insert stvara datoteku.
+            o.storage->beginStatement();
+            o.storage->insert(u->id, Row{makeInt(5)});
+            o.storage->commitStatement();
+            EXPECT_TRUE(fs::exists(db_ / dbdir::tableFileName(u->id)));
+        }
+    }
+
+    // ---- DROP TABLE ----
+    // crashed: DDL je potvrđen, ali unlink nije stigao => datoteka je siroče (kontrola je briše).
+    void verifyDrop(bool applied, bool crashed) {
+        const std::vector<TableId> filesBefore = tblFiles(db_);
+        auto o = openFromCatalog(db_);
+        ASSERT_TRUE(o.catalog.has_value());
+        EXPECT_FALSE(fs::exists(db_ / dbdir::kCatalogTmpFile));
+        const std::vector<Row> rowsB{{makeInt(10)}, {makeInt(20)}};
+        if (!applied) {
+            EXPECT_EQ(tableNames(*o.catalog), (std::vector<std::string>{"a", "b"}));
+            EXPECT_EQ(filesBefore, (std::vector<TableId>{1, 2}));
+            EXPECT_EQ(rowsOf(*o.storage, o.catalog->findTable("a")->id), kRowsA);
+            EXPECT_EQ(rowsOf(*o.storage, o.catalog->findTable("b")->id), rowsB);
+            EXPECT_EQ(dbdir::removeOrphanTableFiles(db_, {1, 2}), std::vector<TableId>{});
+            return;
+        }
+        EXPECT_EQ(tableNames(*o.catalog), std::vector<std::string>{"b"});
+        const TableId idB = o.catalog->findTable("b")->id;
+        EXPECT_EQ(idB, 2u);
+        EXPECT_EQ(rowsOf(*o.storage, idB), rowsB);
+        if (crashed) {
+            EXPECT_EQ(filesBefore, (std::vector<TableId>{1, 2})); // 1.tbl je siroče
+            EXPECT_EQ(dbdir::removeOrphanTableFiles(db_, {idB}), std::vector<TableId>{1});
+        } else {
+            EXPECT_EQ(filesBefore, std::vector<TableId>{2});
+            EXPECT_TRUE(dbdir::removeOrphanTableFiles(db_, {idB}).empty());
+        }
+        EXPECT_EQ(tblFiles(db_), std::vector<TableId>{idB});
+        EXPECT_EQ(rowsOf(*o.storage, idB), rowsB); // čišćenje nije taknulo živu tablicu
+    }
+
+    // ---- ADD COLUMN ----
+    void verifyAlter(bool applied) {
+        auto o = openFromCatalog(db_);
+        ASSERT_TRUE(o.catalog.has_value());
+        const TableSchema* a = o.catalog->findTable("a");
+        ASSERT_NE(a, nullptr);
+        EXPECT_EQ(a->columns.size(), applied ? 3u : 2u);
+        const auto rows = rowsOf(*o.storage, a->id);
+        ASSERT_EQ(rows.size(), 3u);
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            ASSERT_EQ(rows[i].size(), applied ? 3u : 2u);
+            EXPECT_EQ(rows[i][0], kRowsA[i][0]);
+            EXPECT_EQ(rows[i][1], kRowsA[i][1]);
+            if (applied)
+                EXPECT_TRUE(isNull(rows[i][2])); // red kraći od sheme daje NULL
+        }
+        // .tbl se ne prepisuje: bajtovi su isti u sva tri ishoda (referenca u prvom pozivu).
+        const std::string bytes = slurp(db_ / dbdir::tableFileName(a->id));
+        if (alterTbl_.empty())
+            alterTbl_ = bytes;
+        EXPECT_EQ(bytes, alterTbl_);
+    }
+
+    // ---- CREATE INDEX ----
+    void verifyIndex(bool applied) {
+        auto o = openFromCatalog(db_); // indeksi se grade pri otvaranju
+        ASSERT_TRUE(o.catalog.has_value());
+        const TableSchema* a = o.catalog->findTable("a");
+        ASSERT_NE(a, nullptr);
+        EXPECT_EQ(a->indexes.size(), applied ? 2u : 1u);
+        EXPECT_EQ(a->id, kT);
+        EXPECT_EQ(rowsOf(*o.storage, kT), kRowsA);
+        expectIndexMatchesScan(*o.storage, "ix_old", 1);
+        if (applied) {
+            expectIndexMatchesScan(*o.storage, "ix", 0);
+            EXPECT_EQ(o.storage->index(kT, "ix").lookup(makeInt(2)).size(), 1u);
+        } else {
+            EXPECT_THROW(o.storage->index(kT, "ix"), InternalError);
+        }
+    }
+
+    std::string alterTbl_;
+};
+
+TEST_F(CrashDdl, ControlWithoutCrashAppliesEveryDdl) {
+    ASSERT_TRUE(run("create", "-"));
+    verifyCreate(true);
+    ASSERT_TRUE(run("drop", "-"));
+    verifyDrop(true, false);
+    ASSERT_TRUE(run("alter", "-"));
+    verifyAlter(true);
+    ASSERT_TRUE(run("index", "-"));
+    verifyIndex(true);
+}
+
+TEST_F(CrashDdl, CreateTableCrashBeforeRenameLeavesNoTable) {
+    ASSERT_TRUE(run("create", "catalog_tmp_written"));
+    EXPECT_TRUE(fs::exists(db_ / dbdir::kCatalogTmpFile)); // dokaz da je pad na toj točki
+    verifyCreate(false);
+}
+
+TEST_F(CrashDdl, CreateTableCrashAfterRenameHasTableWithoutFileAndZeroRows) {
+    ASSERT_TRUE(run("create", "catalog_renamed"));
+    EXPECT_FALSE(fs::exists(db_ / dbdir::kCatalogTmpFile));
+    verifyCreate(true);
+}
+
+TEST_F(CrashDdl, DropTableCrashBeforeRenameKeepsEverything) {
+    ASSERT_TRUE(run("drop", "catalog_tmp_written"));
+    verifyDrop(false, true);
+}
+
+TEST_F(CrashDdl, DropTableCrashAfterRenameLeavesOrphanFileThatCleanupRemoves) {
+    ASSERT_TRUE(run("drop", "catalog_renamed"));
+    verifyDrop(true, true);
+}
+
+TEST_F(CrashDdl, AddColumnCrashAfterRenamePadsOldRowsWithNull) {
+    ASSERT_TRUE(run("alter", "catalog_renamed"));
+    verifyAlter(true);
+}
+
+TEST_F(CrashDdl, AddColumnCrashBeforeRenameKeepsOldWidth) {
+    ASSERT_TRUE(run("alter", "catalog_tmp_written"));
+    verifyAlter(false);
+}
+
+TEST_F(CrashDdl, AddColumnTblBytesIdenticalInAllOutcomes) {
+    // Isti seed u svim ishodima => isti bajtovi .tbl (ADD COLUMN ga ne prepisuje).
+    for (const char* point : {"catalog_tmp_written", "catalog_renamed", "-"}) {
+        SCOPED_TRACE(point);
+        ASSERT_TRUE(run("alter", point));
+        verifyAlter(std::string(point) != "catalog_tmp_written");
+    }
+}
+
+TEST_F(CrashDdl, CreateIndexCrashAfterRenameIsRebuiltOnReopenAndMatchesScan) {
+    ASSERT_TRUE(run("index", "catalog_renamed"));
+    verifyIndex(true);
+}
+
+TEST_F(CrashDdl, CreateIndexCrashBeforeRenameHasNoNewIndex) {
+    ASSERT_TRUE(run("index", "catalog_tmp_written"));
+    verifyIndex(false);
+}
+
+// Nakon oporavka baza je uporabljiva: sljedeći DDL i DML prolaze i spremaju se.
+TEST_F(CrashDdl, DatabaseIsUsableAfterCrashBeforeRename) {
+    ASSERT_TRUE(run("create", "catalog_tmp_written"));
+    {
+        auto o = openFromCatalog(db_);
+        ASSERT_TRUE(o.catalog.has_value());
+        // Zaostali tmp je obrisan pri otvaranju; novi zapis cataloga prolazi.
+        Catalog next = *o.catalog;
+        const TableId id = next.createTable("u", {ColumnDef{"x", Type::Integer}});
+        o.storage->beginStatement();
+        o.storage->createTable(id, {Type::Integer});
+        o.storage->persistCatalog(next.serialize());
+        o.storage->commitStatement();
+    }
+    verifyCreate(true);
+}
 
 } // namespace
 } // namespace lusql

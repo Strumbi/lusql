@@ -265,7 +265,7 @@ lusql/
    - prije prve izmjene stranice u naredbi, originalna stranica se dopisuje u `journal` (+ `fsync`);
    - na kraju naredbe: flush prljavih stranica + `fsync` datoteka → brisanje journala (= commit);
    - pri pokretanju: ako `journal` postoji → vrati originalne stranice (naredba se poništava) i obriši journal.
-- [ ] 3. Redoslijed DDL-a koji osigurava konzistentnost pri killu:
+- [x] 3. Redoslijed DDL-a koji osigurava konzistentnost pri killu:
    - `CREATE TABLE`: prvo catalog, datoteka tablice se stvara lijeno;
    - `DROP TABLE`: prvo catalog, zatim brisanje datoteke; pri pokretanju se brišu "siroče" datoteke koje nisu u catalogu;
    - `ADD COLUMN`: samo catalog (redovi se ne diraju zbog `col_count`);

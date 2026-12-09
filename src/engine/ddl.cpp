@@ -1,6 +1,7 @@
 #include "engine/ddl.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -18,10 +19,20 @@ namespace lusql::engine {
 static_assert(std::is_copy_constructible_v<Catalog> && std::is_nothrow_move_assignable_v<Catalog>,
               "DDL atomicity relies on a copyable Catalog with noexcept move assignment");
 
-// Zašto u fazi 9 nema kompenzacije: korak u Catalogu radi se na kopiji i PRIJE storagea, a iza
-// storagea dolazi samo noexcept commit. ZADATAK ZA FAZU 11: kad se iza storagea pojavi pogrešiv
-// zapis cataloga (tmp -> fsync -> rename), treba kompenzacija: CREATE INDEX -> storage.dropIndex,
-// CREATE TABLE -> storage.dropTable; ADD COLUMN i DROP TABLE nisu kompenzabilni i trebaju journal.
+// Obrazac svake DDL naredbe (faza 11, korak 11c.3):
+//   Catalog next = catalog; next.<mutator>(...);  // validacija na kopiji, ništa nije dirnuto
+//   auto bytes = next.serialize();                // jedini bad_alloc prije storagea
+//   storage.<op>(...);                            // izmjena u memoriji + undo zapis u storageu
+//   storage.persistCatalog(bytes);                // DDL COMMIT TOČKA (rename catalog.bin)
+//   catalog = std::move(next);                    // noexcept
+// Ako bilo što baci prije povratka persistCatalog, Engine::execute zove rollbackStatement(),
+// koji poništava DDL izmjenu storagea; Catalog nije dirnut jer se mijenja samo kopija.
+//
+// Zašto ovdje nema catch ni kompenzacije: kompenzacija relativnom operacijom (npr.
+// storage.dropTable(id) nakon neuspjelog zapisa cataloga) i poništavanje u rollbackStatement ne
+// mogu koegzistirati. dropTable bi tablicu premjestio u pendingDrops_, a rollback bi je vratio
+// natrag: ostala bi "sablasna" tablica koju Catalog ne zna, pa bi sljedeći CREATE TABLE s istim
+// id-em pukao. Poništavanje DDL-a zato živi samo u storageu (storage_engine.h).
 
 namespace {
 
@@ -47,20 +58,28 @@ void createTable(const bound::BoundCreateTable& s, Catalog& catalog, StorageEngi
     for (const ColumnDef& c : s.columns) {
         types.push_back(c.type);
     }
+    const std::vector<std::uint8_t> bytes = next.serialize();
     storage.createTable(id, std::move(types));
+    storage.persistCatalog(bytes); // DDL commit točka
     catalog = std::move(next);
 }
 
 void dropTable(const bound::BoundDropTable& s, Catalog& catalog, StorageEngine& storage) {
     if (!s.exists) {
-        return; // IF EXISTS nad nepostojećom tablicom: no-op
+        // IF EXISTS nad nepostojećom tablicom: no-op. Ništa se nije promijenilo, pa nema ni
+        // zapisa cataloga (catalog.bin ostaje bajt-identičan).
+        return;
     }
     Catalog next = catalog;
     // Zastarjeli DROP (DROP + CREATE iste tablice između bind i execute) ne smije obrisati
     // novu tablicu: id mora biti onaj iz trenutka vezanja (BoundDropTable::id, faza 10).
     const TableId id = requireSameTable(next, s.name, s.id).id;
     next.dropTable(s.name);
-    storage.dropTable(id); // posljednji pogrešiv korak, jer je nepovratan
+    const std::vector<std::uint8_t> bytes = next.serialize();
+    // PersistentStorage tablicu samo premješta u pendingDrops_; datoteka se briše tek u
+    // commitStatement, nakon potvrđenog zapisa cataloga.
+    storage.dropTable(id);
+    storage.persistCatalog(bytes); // DDL commit točka
     catalog = std::move(next);
 }
 
@@ -68,7 +87,9 @@ void addColumn(const bound::BoundAlterAddColumn& s, Catalog& catalog, StorageEng
     Catalog next = catalog;
     const TableId id = requireSameTable(next, s.table).id;
     next.addColumn(s.table.name, s.column);
+    const std::vector<std::uint8_t> bytes = next.serialize();
     storage.addColumn(id, s.column.type);
+    storage.persistCatalog(bytes); // DDL commit točka
     catalog = std::move(next);
 }
 
@@ -84,8 +105,10 @@ void createIndex(const bound::BoundCreateIndex& s, Catalog& catalog, StorageEngi
     if (next.columnIndex(s.table.name, column) != std::optional<std::size_t>(s.column)) {
         throw errors::internal("engine: column " + column + " changed position since bind");
     }
+    const std::vector<std::uint8_t> bytes = next.serialize();
     // Ime točno kako je u Catalogu: storage uspoređuje bajtove.
     storage.createIndex(id, std::move(def.name), s.column, s.indexKind);
+    storage.persistCatalog(bytes); // DDL commit točka
     catalog = std::move(next);
 }
 

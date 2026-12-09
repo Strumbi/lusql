@@ -37,6 +37,13 @@ std::optional<TableId> tableIdFromFileName(std::string_view name);
 // Id-evi svih datoteka tablica u direktoriju, uzlazno. Ostale datoteke se ignoriraju.
 std::vector<TableId> listTableFiles(const std::filesystem::path& dir);
 
+// Briše kanonske <id>.tbl datoteke čiji id nije u `keep` (siročad: pad prije commita cataloga ili
+// nakon njega, a prije unlinka). Ne dira catalog.*, journal, lock ni nekanonska imena (01.tbl,
+// x.tbl). Jedan syncDir ako je išta obrisano. Vraća obrisane id-eve uzlazno. Prazan direktorij i
+// `keep` id bez datoteke nisu greška. Baca internal pri I/O grešci.
+std::vector<TableId> removeOrphanTableFiles(const std::filesystem::path& dir,
+                                            const std::vector<TableId>& keep);
+
 // Cijeli sadržaj datoteke; nullopt ako ne postoji. Ostale I/O greške su internal.
 std::optional<std::vector<std::uint8_t>> readFile(const std::filesystem::path& path);
 

@@ -82,8 +82,18 @@ class PersistentStorage final : public StorageEngine, private PageIO, private Pa
     void beginStatement() override;
     void commitStatement() override;
     void rollbackStatement() noexcept override;
+    void persistCatalog(const std::vector<std::uint8_t>& bytes) override;
 
   private:
+    // Zapis za poništavanje DDL-a naredbe (rollbackStatement ga primjenjuje obrnutim redom).
+    struct DdlUndo {
+        enum class Kind { CreatedTable, AddedColumn, CreatedIndex, DroppedTable };
+        Kind kind;
+        TableId table;
+        std::size_t oldWidth = 0; // AddedColumn
+        std::string indexName;    // CreatedIndex
+    };
+
     struct IndexEntry {
         std::string name;
         std::size_t column;
@@ -118,6 +128,8 @@ class PersistentStorage final : public StorageEngine, private PageIO, private Pa
     void clearStatementState() noexcept;
     // Briše datoteku dropane tablice i sinkronizira direktorij; ukida zapis odgođenog dropa.
     void finalizeDrop(std::size_t i);
+    // Finalizira sve odgođene dropove, gutajući greške (datoteka ostaje siroče).
+    void finalizeDropsBestEffort() noexcept;
 
     Row decode(const Table& t, TableId id, RID rid, const std::vector<std::uint8_t>& bytes) const;
     std::unique_ptr<Index> buildIndex(Table& t, TableId id, std::size_t column, IndexKind kind);
@@ -136,6 +148,10 @@ class PersistentStorage final : public StorageEngine, private PageIO, private Pa
     std::vector<TableId> touched_;                          // redoslijed prvog dodira
     std::unordered_set<std::uint64_t> journaled_;           // (table << 32 | page)
     std::vector<std::pair<TableId, std::unique_ptr<Table>>> pendingDrops_;
+    // DDL naredbe: dok persistCatalog nije uspio, rollbackStatement poništava ove zapise;
+    // nakon uspjeha je ddlUndo_ prazan, a ddlCommitted_ = true (dropovi se samo finaliziraju).
+    std::vector<DdlUndo> ddlUndo_;
+    bool ddlCommitted_ = false;
     bool flushing_ = false;
     bool flushedFirst_ = false;
 };

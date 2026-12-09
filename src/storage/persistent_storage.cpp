@@ -4,6 +4,7 @@
 #include "index/hash_index.h"
 #include "index/value_key.h"
 #include "lusql/error.h"
+#include "storage/db_dir.h"
 #include "storage/fault.h"
 #include "storage/row_codec.h"
 #include "storage/storage_contract.h"
@@ -140,12 +141,28 @@ void PersistentStorage::clearStatementState() noexcept {
     touched_.clear();
     journaled_.clear();
     pendingDrops_.clear();
+    ddlUndo_.clear();
+    ddlCommitted_ = false;
     flushing_ = false;
     flushedFirst_ = false;
 }
 
+void PersistentStorage::finalizeDropsBestEffort() noexcept {
+    while (!pendingDrops_.empty()) {
+        const std::size_t before = pendingDrops_.size();
+        try {
+            finalizeDrop(0);
+        } catch (...) {
+            // Ako je greška prije izbacivanja zapisa, izbaci ga ručno (nema beskonačne petlje).
+            if (pendingDrops_.size() == before)
+                pendingDrops_.erase(pendingDrops_.begin());
+        }
+    }
+}
+
 void PersistentStorage::finalizeDrop(std::size_t i) {
     const TableId id = pendingDrops_[i].first;
+    fault::failPoint("drop_unlink");
     pager_.remove(id);
     pendingDrops_.erase(pendingDrops_.begin() + static_cast<std::ptrdiff_t>(i));
     pager_.sync(id); // fsync direktorija nakon unlinka
@@ -162,7 +179,12 @@ void PersistentStorage::beginStatement() {
     checkUsable();
     // Prethodna naredba nije zatvorena: vrati je, inače bi deduplikacija journala izgubila
     // original i journal bi sadržavao već izmijenjene stranice.
-    if (!touched_.empty() || !pendingDrops_.empty() || journal_.active()) {
+    // DDL bez granica naredbe (npr. postavljanje u testovima: createTable pa odmah begin) ostaje
+    // kakav je bio: zapisi poništavanja se odbacuju (implicitno potvrđeno), a odgođeni dropovi
+    // se i dalje vraćaju starom petljom u rollbackStatement. Samo ddlCommitted_ traži zatvaranje.
+    if (!ddlCommitted_)
+        ddlUndo_.clear();
+    if (!touched_.empty() || !pendingDrops_.empty() || journal_.active() || ddlCommitted_) {
         rollbackStatement();
         checkUsable();
     }
@@ -173,8 +195,14 @@ void PersistentStorage::commitStatement() {
     checkUsable();
     if (touched_.empty()) {
         // Ništa journalirano (npr. samo DDL): preostaju odgođeni unlinkovi.
-        while (!pendingDrops_.empty())
-            finalizeDrop(0);
+        if (ddlCommitted_) {
+            // Catalog je već potvrdio DDL: greška unlinka ne smije srušiti naredbu; datoteka
+            // ostaje siroče za removeOrphanTableFiles.
+            finalizeDropsBestEffort();
+        } else {
+            while (!pendingDrops_.empty())
+                finalizeDrop(0);
+        }
         journal_.discard();
         clearStatementState();
         return;
@@ -202,8 +230,12 @@ void PersistentStorage::commitStatement() {
     }
     fault::crashPoint("after_rows");
 
-    while (!pendingDrops_.empty())
-        finalizeDrop(0);
+    if (ddlCommitted_) {
+        finalizeDropsBestEffort();
+    } else {
+        while (!pendingDrops_.empty())
+            finalizeDrop(0);
+    }
 
     journal_.discard(); // COMMIT TOČKA
     fault::crashPoint("after_commit");
@@ -227,16 +259,67 @@ void PersistentStorage::rollbackStatement() noexcept {
         journal_.abandon();
         Journal::replay(dir_, pager_);
 
-        // Tablice dropane u ovoj naredbi vraćaju se u memoriju (datoteka nije obrisana).
-        for (auto& d : pendingDrops_) {
-            if (!tables_.contains(d.first))
-                tables_.emplace(d.first, std::move(d.second));
+        // Poništavanje DDL-a obrnutim redom (prazno ako je persistCatalog uspio ili nije bilo
+        // DDL-a). Indeksi se grade tek NAKON ovoga (reloadTable niže), kad su stupac
+        // (AddedColumn) i indeks (CreatedIndex) već uklonjeni.
+        for (std::size_t k = ddlUndo_.size(); k > 0; --k) {
+            const DdlUndo& u = ddlUndo_[k - 1];
+            switch (u.kind) {
+            case DdlUndo::Kind::CreatedTable: {
+                pool_.discard(u.table);
+                tables_.erase(u.table);
+                pager_.remove(u.table);
+                break;
+            }
+            case DdlUndo::Kind::AddedColumn: {
+                auto it = tables_.find(u.table);
+                if (it != tables_.end() && it->second->types.size() > u.oldWidth)
+                    it->second->types.erase(it->second->types.begin() +
+                                                static_cast<std::ptrdiff_t>(u.oldWidth),
+                                            it->second->types.end());
+                break;
+            }
+            case DdlUndo::Kind::CreatedIndex: {
+                auto it = tables_.find(u.table);
+                if (it != tables_.end()) {
+                    if (IndexEntry* e = findIndex(*it->second, u.indexName))
+                        it->second->indexes.erase(it->second->indexes.begin() +
+                                                  (e - it->second->indexes.data()));
+                }
+                break;
+            }
+            case DdlUndo::Kind::DroppedTable: {
+                // Zapis se izbacuje iz pendingDrops_ čim se tablica vrati: nikad ne ostaje
+                // zapis s moved-from (nullptr) pokazivačem koji bi kasnije petlja ispod
+                // ugurala u tables_ (npr. kad isti slijed ima CreatedTable za isti id).
+                for (std::size_t i = 0; i < pendingDrops_.size(); ++i) {
+                    if (pendingDrops_[i].first != u.table)
+                        continue;
+                    if (pendingDrops_[i].second && !tables_.contains(u.table))
+                        tables_.emplace(u.table, std::move(pendingDrops_[i].second));
+                    pendingDrops_.erase(pendingDrops_.begin() + static_cast<std::ptrdiff_t>(i));
+                    break;
+                }
+                break;
+            }
+            }
         }
-        pendingDrops_.clear();
+
+        if (ddlCommitted_) {
+            // Catalog je potvrdio DDL: dropovi se ne vraćaju nego finaliziraju (best-effort).
+            finalizeDropsBestEffort();
+        } else {
+            // Tablice dropane u ovoj naredbi vraćaju se u memoriju (datoteka nije obrisana).
+            for (auto& d : pendingDrops_) {
+                if (d.second && !tables_.contains(d.first))
+                    tables_.emplace(d.first, std::move(d.second));
+            }
+            pendingDrops_.clear();
+        }
 
         for (TableId id : ids) {
             auto it = tables_.find(id);
-            if (it != tables_.end())
+            if (it != tables_.end() && it->second)
                 reloadTable(id, *it->second);
         }
         clearStatementState();
@@ -301,6 +384,7 @@ void PersistentStorage::createTable(TableId id, std::vector<Type> columnTypes) {
             break;
         }
     }
+    ddlUndo_.reserve(ddlUndo_.size() + 1); // push_back niže ne smije baciti
     // Zaostala datoteka bez tablice je siroče (pad prije commita cataloga); nova tablica
     // mora početi prazna.
     pager_.remove(id);
@@ -309,6 +393,7 @@ void PersistentStorage::createTable(TableId id, std::vector<Type> columnTypes) {
     t->generation = nextGeneration_;
     tables_.emplace(id, std::move(t));
     ++nextGeneration_;
+    ddlUndo_.push_back(DdlUndo{DdlUndo::Kind::CreatedTable, id, 0, {}});
 }
 
 void PersistentStorage::dropTable(TableId id) {
@@ -317,14 +402,20 @@ void PersistentStorage::dropTable(TableId id) {
     if (it == tables_.end())
         unknownTable(id);
     pendingDrops_.reserve(pendingDrops_.size() + 1); // emplace_back niže ne smije baciti
+    ddlUndo_.reserve(ddlUndo_.size() + 1);
     pool_.discard(id);
     pendingDrops_.emplace_back(id, std::move(it->second));
     tables_.erase(it);
+    ddlUndo_.push_back(DdlUndo{DdlUndo::Kind::DroppedTable, id, 0, {}});
 }
 
 void PersistentStorage::addColumn(TableId id, Type type) {
     checkUsable();
-    tableOrThrow(id).types.push_back(type);
+    Table& t = tableOrThrow(id);
+    ddlUndo_.reserve(ddlUndo_.size() + 1);
+    const std::size_t oldWidth = t.types.size();
+    t.types.push_back(type);
+    ddlUndo_.push_back(DdlUndo{DdlUndo::Kind::AddedColumn, id, oldWidth, {}});
 }
 
 Row PersistentStorage::decode(const Table& t, TableId id, RID rid,
@@ -491,8 +582,21 @@ void PersistentStorage::createIndex(TableId id, std::string name, std::size_t co
         contract::indexExists(name, id);
     if (column >= t.types.size())
         contract::columnOutOfRange(column, id);
+    ddlUndo_.reserve(ddlUndo_.size() + 1);
+    DdlUndo undo{DdlUndo::Kind::CreatedIndex, id, 0, name}; // kopija imena prije moveanja
     auto idx = buildIndex(t, id, column, kind);
     t.indexes.push_back(IndexEntry{std::move(name), column, kind, std::move(idx)});
+    ddlUndo_.push_back(std::move(undo));
+}
+
+void PersistentStorage::persistCatalog(const std::vector<std::uint8_t>& bytes) {
+    checkUsable();
+    if (!touched_.empty())
+        throw errors::internal("storage: catalog persisted with uncommitted row changes");
+    dbdir::replaceFileAtomic(dir_, dbdir::kCatalogFile, bytes);
+    // Od ovdje DDL naredbe je potvrđen (noexcept dio).
+    ddlUndo_.clear();
+    ddlCommitted_ = true;
 }
 
 void PersistentStorage::dropIndex(TableId id, std::string_view name) {
