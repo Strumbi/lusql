@@ -92,6 +92,7 @@ add_library(lusql_core STATIC
   src/executor/select.cpp
   src/executor/dml.cpp
   src/engine/ddl.cpp
+  src/engine/engine.cpp
   src/planner/planner.cpp
   src/planner/plan_printer.cpp
 )

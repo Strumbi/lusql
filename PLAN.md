@@ -227,8 +227,8 @@ lusql/
 
 ## Faza 10 — Engine fasada, REPL i script mode (§1, §10)
 
-- [ ] 1. `class Engine { Result execute(std::string_view sql); std::string explain(sql); Catalog& catalog(); }` — **jedina ulazna točka**; konstruira se s `StorageEngine` (in-memory ili persistent).
-- [ ] 2. `Result` = varijanta: `RowSet{columns, rows}`, `Affected{n}`, `Ok`, `Error{kind, message}`.
+- [x] 1. `class Engine { Result execute(std::string_view sql); std::string explain(sql); Catalog& catalog(); }` — **jedina ulazna točka**; konstruira se s `StorageEngine` (in-memory ili persistent).
+- [x] 2. `Result` = varijanta: `RowSet{columns, rows}`, `Affected{n}`, `Ok`, `Error{kind, message}`.
 - [ ] 3. Formatter: poravnata tekstualna tablica + `(N rows)`; `N rows affected`; `OK`; `error: <poruka>`. Deterministično.
 - [ ] 4. REPL: banner, prompt `lusql> ` / nastavak `   ...> `, višelinijski unos do `;`, meta-naredbe `.help`, `.tables`, `.schema <t>`, `.plan <sql>`, `.exit`. Nijedna greška ne ruši program (try/catch oko svakog poziva).
 - [ ] 5. Script mode: `lusql skripta.sql` izvršava sve naredbe, greške ispisuje i nastavlja.

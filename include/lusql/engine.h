@@ -1,0 +1,113 @@
+#pragma once
+
+// Engine — jedina ulazna točka (faza 10, korak 10.1; §1, §10). Javni API: uključuje samo
+// lusql/result.h i std; Catalog i StorageEngine su forward deklarirani, a implementacija je iza
+// pimpla (src/engine/engine.cpp). CLI i UI linkaju lusql::core koji izlaže samo include/, pa ne
+// mogu zaobići Engine i zvati parser, binder ili executor izravno.
+//
+// Ugovor:
+// - execute/explain ne bacaju: svaka greška (LusqlError, std::bad_alloc, ostali std::exception,
+//   bilo što drugo) postaje Error. Jedina iznimka koja može izaći je bad_alloc pri gradnji samog
+//   rezultata greške, zato metode nisu noexcept; pozivatelj (REPL) svejedno drži try/catch.
+// - Nema keša: execute i explain svaki put iznova tokeniziraju, parsiraju, vežu i planiraju nad
+//   trenutnim Catalogom. Engine između poziva čuva samo Catalog i storage, nikad AST, bound
+//   naredbu ni plan (PLAN 8.6), pa DDL ne može ostaviti zastarjeli plan.
+// - Sve semantičke greške nastaju prije nego executor dotakne ijedan red.
+// - Nakon greške Engine radi dalje; DDL je atomaran, INSERT/UPDATE se kompenziraju, a DELETE koji
+//   pukne u fazi primjene je dokumentirano ograničenje do journala u fazi 11.
+// - Nije thread-safe.
+
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "lusql/result.h"
+
+namespace lusql {
+
+class Catalog;       // src/catalog/catalog.h (interno)
+class StorageEngine; // src/storage/storage_engine.h (interno)
+
+// Metapodaci za .tables / .schema i UI (faza 12).
+struct ColumnInfo {
+    std::string name;
+    Type type = Type::Integer;
+
+    friend bool operator==(const ColumnInfo&, const ColumnInfo&) = default;
+};
+
+struct IndexInfo {
+    std::string name;
+    std::string column; // ime stupca iz sheme
+    std::string kind;   // "HASH" ili "BTREE"
+
+    friend bool operator==(const IndexInfo&, const IndexInfo&) = default;
+};
+
+struct TableInfo {
+    std::string name;                // ime iz sheme (kako je kreirano)
+    std::vector<ColumnInfo> columns; // redoslijedom deklaracije
+    std::vector<IndexInfo> indexes;  // redoslijedom kreiranja
+
+    friend bool operator==(const TableInfo&, const TableInfo&) = default;
+};
+
+// Jedna naredba iz skripte ili višelinijskog unosa.
+struct StatementText {
+    std::string text;        // bez završnog ';', bez vodećih razmaka/komentara i završnih razmaka
+    SourcePos start;         // pozicija prvog bajta teksta u izvornom ulazu
+    bool terminated = false; // true ako je naredba završila s ';'
+
+    friend bool operator==(const StatementText&, const StatementText&) = default;
+};
+
+// Dijeli ulaz na naredbe po ';' izvan stringova i '--' komentara; prazne naredbe se odbacuju.
+// Ne tokenizira i ne parsira, pa nikad ne baca zbog sadržaja ulaza (osim bad_alloc).
+// Script mode: execute(s.text, s.start) za svaku naredbu daje apsolutne pozicije grešaka.
+// REPL: unos je dovršen kad zadnji element ima terminated == true.
+std::vector<StatementText> splitStatements(std::string_view sql, SourcePos origin = {});
+
+class Engine {
+  public:
+    // Prazna baza u memoriji (InMemoryStorage).
+    static Engine inMemory();
+    // Faza 11: ovdje dolazi tvornica trajne baze, npr. `static Engine persistent(dir)`.
+
+    // Preuzima storage (za testove i fazu 11). Preduvjet: storage je prazan (Catalog počinje
+    // prazan). storage != nullptr, inače errors::internal. Pozivatelj mora imati potpun tip.
+    explicit Engine(std::unique_ptr<StorageEngine> storage);
+
+    ~Engine();
+    Engine(Engine&&) noexcept;
+    Engine& operator=(Engine&&) noexcept;
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    // Izvršava točno jednu naredbu (opcionalni završni ';'). Više naredbi ili prazan ulaz daju
+    // parse grešku i ništa se ne izvršava. origin je pozicija prvog bajta sql-a u izvornom
+    // tekstu (za poruke grešaka). Na pomaknutom (moved-from) Engineu vraća Internal grešku.
+    Result execute(std::string_view sql, SourcePos origin = {});
+
+    // Tekst plana (format §6, svaki redak završava s '\n'), bez izvršavanja. SELECT daje stablo
+    // plana, UPDATE/DELETE pristupni plan tablice; INSERT i DDL daju Unsupported grešku
+    // ("unsupported: plan for INSERT"). Storage dira samo kroz rowCount (heuristika joina).
+    OrError<std::string> explain(std::string_view sql, SourcePos origin = {});
+
+    // Imena tablica kako su kreirana, sortirano neovisno o velikim i malim slovima.
+    std::vector<std::string> tables() const;
+
+    // Shema tablice (ime se traži neovisno o velikim i malim slovima) ili UnknownTable greška.
+    OrError<TableInfo> describe(std::string_view table) const;
+
+    // Read-only pogled na Catalog (koristi ga kod s internim headerima, npr. testovi). Referenca
+    // vrijedi koliko i Engine; reference na sheme iz nje poništava svaki DDL.
+    // Preduvjet: Engine nije pomaknut.
+    const Catalog& catalog() const noexcept;
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace lusql

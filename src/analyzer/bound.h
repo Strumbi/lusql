@@ -249,13 +249,17 @@ struct BoundCreateTable final : BoundStatement {
     const std::vector<ColumnDef> columns;
 };
 
-// exists = false samo uz IF EXISTS nad nepostojećom tablicom: naredba je no-op.
+// exists = false samo uz IF EXISTS nad nepostojećom tablicom: naredba je no-op, a id je
+// kInvalidTableId. Za postojeću tablicu id je TableId iz trenutka vezanja; executeDdl ga
+// uspoređuje s Catalogom, pa zastarjeli DROP (DROP + CREATE iste tablice između bind i
+// execute) ne može obrisati novu tablicu (faza 10, obrana u dubinu uz "nema keša planova").
 struct BoundDropTable final : BoundStatement {
     static constexpr auto kKind = BoundStmtKind::DropTable;
-    BoundDropTable(std::string n, bool ex)
-        : BoundStatement(kKind), name(std::move(n)), exists(ex) {}
+    BoundDropTable(std::string n, TableId tid, bool ex)
+        : BoundStatement(kKind), name(std::move(n)), id(tid), exists(ex) {}
 
     const std::string name;
+    const TableId id;
     const bool exists;
 };
 

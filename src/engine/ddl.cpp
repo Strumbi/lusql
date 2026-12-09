@@ -25,14 +25,17 @@ static_assert(std::is_copy_constructible_v<Catalog> && std::is_nothrow_move_assi
 
 namespace {
 
-// Trenutna shema tablice u kopiji; mora biti ista tablica (id) kao snimka u bound naredbi.
-const TableSchema& requireSameTable(const Catalog& next, const TableSchema& snapshot) {
-    const TableSchema* cur = next.findTable(snapshot.name);
-    if (cur == nullptr || cur->id != snapshot.id) {
-        throw errors::internal("engine: table " + snapshot.name +
-                               " changed between bind and execute");
+// Trenutna shema tablice u kopiji; mora biti ista tablica (id) kao u bound naredbi.
+const TableSchema& requireSameTable(const Catalog& next, const std::string& name, TableId id) {
+    const TableSchema* cur = next.findTable(name);
+    if (cur == nullptr || cur->id != id) {
+        throw errors::internal("engine: table " + name + " changed between bind and execute");
     }
     return *cur;
+}
+
+const TableSchema& requireSameTable(const Catalog& next, const TableSchema& snapshot) {
+    return requireSameTable(next, snapshot.name, snapshot.id);
 }
 
 void createTable(const bound::BoundCreateTable& s, Catalog& catalog, StorageEngine& storage) {
@@ -53,7 +56,10 @@ void dropTable(const bound::BoundDropTable& s, Catalog& catalog, StorageEngine& 
         return; // IF EXISTS nad nepostojećom tablicom: no-op
     }
     Catalog next = catalog;
-    const TableId id = next.dropTable(s.name).id;
+    // Zastarjeli DROP (DROP + CREATE iste tablice između bind i execute) ne smije obrisati
+    // novu tablicu: id mora biti onaj iz trenutka vezanja (BoundDropTable::id, faza 10).
+    const TableId id = requireSameTable(next, s.name, s.id).id;
+    next.dropTable(s.name);
     storage.dropTable(id); // posljednji pogrešiv korak, jer je nepovratan
     catalog = std::move(next);
 }
