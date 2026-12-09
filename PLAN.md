@@ -247,7 +247,7 @@ lusql/
 - [x] 1. Direktorij baze: `catalog.bin`, jedna datoteka po tablici `<table_id>.tbl`, `journal` (privremeno).
 - [x] 2. **Slotted page** (4 KiB): header (`page_id`, `slot_count`, `free_space_ptr`), niz slotova (`offset`, `length`, `flags: deleted|forwarded`), zapisi rastu od kraja stranice.
 - [x] 3. Kodiranje reda: `col_count` + null bitmapa + vrijednosti (int64 fiksno, string = len + bajtovi, bool 1 bajt). `col_count` omogućuje `ADD COLUMN` bez prepisivanja — kraći red → NULL.
-- [ ] 4. `UPDATE` koji ne stane na mjesto: zapis se seli na drugu stranicu, a originalni slot postaje **forward pointer** → RID ostaje stabilan.
+- [x] 4. `UPDATE` koji ne stane na mjesto: zapis se seli na drugu stranicu, a originalni slot postaje **forward pointer** → RID ostaje stabilan.
 - [ ] 5. Red veći od stranice → jasna greška (dokumentirano ograničenje).
 
 ### 11b. Pager i buffer pool

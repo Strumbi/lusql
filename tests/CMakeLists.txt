@@ -59,6 +59,7 @@ add_executable(lusql_tests
   unit/smoke_test.cpp
   unit/storage_engine_test.cpp
   unit/storage_index_test.cpp
+  unit/table_heap_test.cpp
   unit/tokenizer_test.cpp
   unit/tri_test.cpp
   unit/type_test.cpp
