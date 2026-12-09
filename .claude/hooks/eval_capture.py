@@ -21,6 +21,12 @@ Izmjereno na stvarnim zapisima, ne pretpostavljeno:
     u popisu datoteka → bash_write_targets().
   - (v2) Isti tool_use pojavljuje se više puta u strukturi → dedupliciranje po id-u;
     prije toga su brojevi alata bili dvostruki.
+  - (v7, mjereno na fazi 10) `test_counts` je uzimao ZADNJE pokretanje testova. U koraku
+    10.3 je nakon punog `ctest`-a (1121 prolaz) išao filtrirani podskup, pa je zapis nosio
+    „54 prošlo, 2 palo". Sada se pamte sva pokretanja, a mjerodavno je najveće nefiltrirano.
+  - (v7) Pisanje kroz interpreter: `sed --in-place`, `perl -i` i `python3 -c` s
+    `open(…, 'w')` sada se bilježe kao pisanje; `python3 -` / `python3 - <<EOF` nema
+    vidljivo tijelo, pa ide u `shell_interpreter_suspect` kao SUMNJA, ne kao činjenica.
 
 Nepregovaračka pravila (vidi plan eval petlje):
   1. Uvijek izlazi s 0 — exit 2 na SubagentStop blokirao bi subagenta.
@@ -123,11 +129,30 @@ SHELL_C_RE = re.compile(r"\b(?:sh|bash|zsh|dash|ksh)\s+(?:-\S+\s+)*-c\b")
 BASH_WRITE_RES = (
     re.compile(r"(?<![0-9<>&])>>?\s*(?!&)(['\"]?)([^\s'\"|;&)<>]+)\1"),
     re.compile(r"\btee\s+(?:-a\s+)?(['\"]?)([^\s'\"|;&<>]+)\1"),
-    re.compile(r"\bsed\b[^|;&\n]*?\s-i\b[^|;&\n]*?\s(['\"]?)([^\s'\"|;&<>]+)\1"
+    # `--in-place` je dugi oblik od `-i` i prije se nije hvatao.
+    re.compile(r"\bsed\b[^|;&\n]*?\s(?:-i|--in-place)\b[^|;&\n]*?\s(['\"]?)([^\s'\"|;&<>]+)\1"
+               r"\s*(?:\d*[<>]|[|;&\n]|$)"),
+    # `perl -i`/`-pi`/`-i.bak` mijenja datoteku na mjestu, isto kao `sed -i`. Meta mora
+    # biti zadnji token segmenta (inače lijena skupina uzme zastavicu `-pe`) i mora imati
+    # nastavak — inače bi `perl -pi -e 's/a/b/'` zabilježio `s/a/b/` kao datoteku.
+    re.compile(r"\bperl\b[^|;&\n]*?\s-\S*i\S*\b[^|;&\n]*?\s(['\"]?)([^\s'\"|;&<>]*\.\w+)\1"
                r"\s*(?:\d*[<>]|[|;&\n]|$)"),
     re.compile(r"\b(?:cp|mv|install)\s+(?:-\S+\s+)*\S+\s+(['\"]?)([^\s'\"|;&<>]+)\1"),
     re.compile(r"\b(?:rm|mkdir)\s+(?:-\S+\s+)*(['\"]?)([^\s'\"|;&<>]+)\1"),
 )
+
+# Pisanje iz tijela jednolinijske interpreterske skripte (`python3 -c "…"`). Tijelo je
+# unutar navodnika, pa ga `quoted_spans` inače preskače — zato se ovaj skup primjenjuje
+# s `ignore_spans=True`, i to SAMO kad naredba doista zove interpreter (INTERP_CMD_RE).
+INTERP_WRITE_RES = (
+    re.compile(r"\bopen\s*\(\s*(['\"])([^'\"\n]+)\1\s*,\s*['\"][wax]"),
+    re.compile(r"\bPath\s*\(\s*(['\"])([^'\"\n]+)\1\s*\)\s*\.\s*write_(?:text|bytes)\s*\("),
+)
+INTERP_CMD_RE = re.compile(r"\b(?:python3?|perl|ruby|node|php)\b")
+# Skripta predana interpreteru kroz stdin: `python3 -`, `cat f | python3 -`, `python3 - <<EOF`.
+# Tijelo takve skripte NIJE u zapisu (heredoc odbacuje compact_cmd, a kod iza cijevi uopće
+# nije dio naredbe), pa se iz zapisa ne vidi piše li u datoteku. Bilježi se kao SUMNJA.
+INTERP_STDIN_RE = re.compile(r"\b(?:python3?|perl|ruby|node|php)\b(?:\s+-\S+)*\s*(?:-\s|-$|<<)")
 # Tokeni preusmjeravanja (`2>`, `&>`, `>&`, `>`, `>>`) nisu imena datoteka. Sam operator
 # se nikad ne smije uzeti kao meta pisanja.
 REDIR_TOKEN_RE = re.compile(r"[<>]")
@@ -196,7 +221,7 @@ def cd_marks(cmd):
     return marks
 
 
-def bash_targets(cmd, regexes):
+def bash_targets(cmd, regexes, ignore_spans=False):
     """(putanje, nepouzdano) — putanje koje naredba dira, prema zadanom skupu regexa.
 
     Relativna putanja se razrješava naspram ZADNJEG `cd` koji joj prethodi, jer agenti
@@ -208,7 +233,8 @@ def bash_targets(cmd, regexes):
     a zabilježene bi proizvele zajamčen lažni pad (izmjereno na `$S/index`)."""
     marks = cd_marks(cmd)
     # Unutar `sh -c "…"` navodnici su omot naredbe, pa se njihov sadržaj mora ocjenjivati.
-    spans = [] if SHELL_C_RE.search(cmd) else quoted_spans(cmd)
+    # Isto vrijedi za tijelo `python3 -c "…"`, koje pozivatelj najavi s ignore_spans=True.
+    spans = [] if (ignore_spans or SHELL_C_RE.search(cmd)) else quoted_spans(cmd)
     out, nepouzdano = [], False
     for rx in regexes:
         for m in rx.finditer(cmd):
@@ -255,6 +281,52 @@ def bash_mtime_targets(cmd):
     return bash_targets(cmd, BASH_MTIME_RES)
 
 
+def interpreter_write_targets(cmd):
+    """(putanje, nepouzdano) koje VIDLJIVO tijelo interpreterske naredbe piše.
+
+    Pokriva `python3 -c "open('src/x.cpp','w').write(…)"` i `Path('x').write_text(…)`.
+    Primjenjuje se samo na naredbe koje doista zovu interpreter, jer se zbog
+    `ignore_spans=True` isti uzorak inače može pokupiti iz `grep` obrasca."""
+    if not INTERP_CMD_RE.search(cmd):
+        return [], False
+    return bash_targets(cmd, INTERP_WRITE_RES, ignore_spans=True)
+
+
+def interpreter_stdin(cmd):
+    """Ulomak naredbe koja skriptu daje interpreteru kroz stdin, ili None.
+
+    Vraća se ULOMAK od mjesta pogotka, a ne početak naredbe: naredbe počinju s
+    `cd "<putanja projekta>" && …`, što samo po sebi troši ~95 znakova, pa bi glava
+    naredbe u izvještaju bila beskorisna.
+
+    Činjenica, ne prosudba, i to slabija od ostalih: tijelo skripte nije u zapisu, pa se
+    NE zna piše li u datoteku. Izmjereno na engine-agentu, korak 10.1: `python3 - <<EOF`
+    je napisao `src/engine/ddl.cpp`, a gate „pisanje alatima" nije imao što vidjeti.
+    Zato se bilježi odvojeno, kao sumnja, i nijedan gate je ne pretvara u pad."""
+    spans = [] if SHELL_C_RE.search(cmd) else quoted_spans(cmd)
+    for m in INTERP_STDIN_RE.finditer(cmd):
+        if not any(a <= m.start() < b for a, b in spans):
+            return cmd[m.start():m.start() + 100].replace("\n", " ")
+    return None
+
+
+def mjerodavni_ishod(ishodi):
+    """[(filtrirano, brojevi)] -> (test_counts, test_filtered) za gate „testovi zeleni".
+
+    Zadnje pokretanje NIJE dobar izbor. Izmjereno na zapisu 205 (korak 10.3): agent je
+    nakon punog `ctest`-a s 1121 prolazom pokrenuo još jedan filtrirani podskup, pa je
+    zapis nosio „54 prošlo, 2 palo" i gate je tvrdio da puni suite nije mjeren.
+    Mjerodavno je NAJVEĆE nefiltrirano pokretanje; kod izjednačenja ostaje ranije, pa
+    pad ne može biti prekriven kasnijim zelenim pokretanjem istog opsega. Ako
+    nefiltriranog pokretanja uopće nema, ostaje zadnje filtrirano (gate je tada None)."""
+    if not ishodi:
+        return None, None
+    puni = [c for f, c in ishodi if not f]
+    if puni:
+        return max(puni, key=lambda c: (c.get("passed", 0) + c.get("failed", 0))), False
+    return ishodi[-1][1], True
+
+
 def walk_blocks(obj, out):
     """Rekurzivno skuplja tool_use i tool_result blokove iz proizvoljne JSON strukture."""
     if isinstance(obj, dict):
@@ -294,7 +366,8 @@ def scan_transcript(path):
     """Mjerenja iz transkripta subagenta — ono što je agent STVARNO radio,
     za razliku od onoga što tvrdi u izvještaju."""
     m = {"tools": {}, "files_written": [], "files_read": [], "files_shell_written": [],
-         "files_mtime": [], "shell_cd_unresolved": False, "bash_cmds": [], "tests_run": False,
+         "files_mtime": [], "shell_interpreter_suspect": [], "shell_cd_unresolved": False,
+         "bash_cmds": [], "tests_run": False,
          "test_counts": None, "test_filtered": None, "build_ok": None, "permission_denied": 0,
          "tokens_in": None, "tokens_out": None, "last_text": None, "handback": None,
          "transcript_bytes": None, "transcript_truncated": None}
@@ -349,7 +422,8 @@ def scan_transcript(path):
 
     # `shell` je podskup `written`: iste putanje, ali zapisane naredbom umjesto alatom.
     # Gate "područje" gleda sve zapise, a gate "pisanje alatima" samo ovaj podskup.
-    written, read, shell, cmds, mtime = [], [], [], [], []
+    written, read, shell, cmds, mtime, sumnje = [], [], [], [], [], []
+    ishodi = []
     for u in uses:
         name = u.get("name") or "?"
         m["tools"][name] = m["tools"].get(name, 0) + 1
@@ -370,13 +444,17 @@ def scan_transcript(path):
             if cmd:
                 cmds.append(cmd[:MAX_CMD_LEN])
                 paths, nepouzdano = bash_write_targets(cmd)
-                if nepouzdano:
+                ipaths, inepouzdano = interpreter_write_targets(cmd)
+                if nepouzdano or inepouzdano:
                     m["shell_cd_unresolved"] = True
-                for p in paths:
+                for p in paths + [x for x in ipaths if x not in paths]:
                     if p not in written:
                         written.append(p)
                     if p not in shell:
                         shell.append(p)
+                ulomak = interpreter_stdin(cmd)
+                if ulomak and ulomak not in sumnje:
+                    sumnje.append(ulomak)
                 tpaths, tnepouzdano = bash_mtime_targets(cmd)
                 if tnepouzdano:
                     m["shell_cd_unresolved"] = True
@@ -389,17 +467,16 @@ def scan_transcript(path):
                 # Činjenica, ne prosudba: je li pokretanje suženo na podskup testova.
                 # Rezultat takvog pokretanja ne govori ništa o zdravlju cijelog suitea,
                 # pa ga gate "testovi zeleni" ne smije ocjenjivati (ocjenjuje eval_report.py).
+                # Svako pokretanje se zapamti; mjerodavno bira mjerodavni_ishod().
                 filtered = test_filtriran(cmd)
                 cm = CTEST_RE.search(out)
                 if cm:
                     total, failed = int(cm.group(3)), int(cm.group(2))
-                    m["test_counts"] = {"passed": total - failed, "failed": failed}
-                    m["test_filtered"] = filtered
+                    ishodi.append((filtered, {"passed": total - failed, "failed": failed}))
                 elif GTEST_PASS_RE.search(out) or GTEST_FAIL_RE.search(out):
                     pm, fm = GTEST_PASS_RE.search(out), GTEST_FAIL_RE.search(out)
-                    m["test_counts"] = {"passed": int(pm.group(1)) if pm else 0,
-                                        "failed": int(fm.group(1)) if fm else 0}
-                    m["test_filtered"] = filtered
+                    ishodi.append((filtered, {"passed": int(pm.group(1)) if pm else 0,
+                                              "failed": int(fm.group(1)) if fm else 0}))
             elif BUILD_CMD_RE.search(cmd):
                 m["build_ok"] = not BUILD_ERR_RE.search(out)
 
@@ -407,10 +484,12 @@ def scan_transcript(path):
         if DENIED_RE.search(text):
             m["permission_denied"] += 1
 
+    m["test_counts"], m["test_filtered"] = mjerodavni_ishod(ishodi)
     m["files_written"] = written[:MAX_FILES]
     m["files_read"] = read[:MAX_FILES]
     m["files_shell_written"] = shell[:MAX_FILES]
     m["files_mtime"] = mtime[:MAX_FILES]
+    m["shell_interpreter_suspect"] = sumnje[:MAX_CMDS]
     m["bash_cmds"] = cmds[:MAX_CMDS]
     return m
 

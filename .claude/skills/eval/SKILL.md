@@ -34,6 +34,23 @@ Gate je boolean provjera dokaziva iz transkripta, gita i datoteka. Pali gate zna
 | bez regeneracije goldena | `--update-golden` bez izričitog naloga |
 | testovi zeleni / build prošao | iz brojeva u `ctest` izlazu odnosno iz build izlaza |
 
+Stavka `sumnja: interpreter kroz stdin` **nije gate i nikad nije pad**: označava da je agent
+skriptu dao interpreteru kroz stdin (`python3 - <<EOF`), gdje tijelo nije u zapisu, pa se iz
+njega ne vidi je li pisalo u datoteku.
+
+## 2b. Provjera stanja repozitorija
+
+Na kraju izvještaja stoji **provjera stanja repozitorija** (`clang-format` nad izmijenjenim i
+nepraćenim C++ datotekama). To **nije gate** i **ne pripisuje se nijednom runu**: gateovi govore
+o povijesnim zapisima, a ova provjera o stablu kakvo je sada. Hvata štetu koju radi pisanje
+izvora kroz shell (hook `format_cpp.py` se tada ne pokrene i CI `clang-format` padne), bez obzira
+na to tko ju je i kad napravio. Ako padne, popravak je `clang-format -i <datoteke>`, a nalaz se
+ne upisuje nikome u ocjenu. Izlazni kod 1 dolazi i od nje, ne samo od palih gateova.
+
+Korak uz svaki run ispisan je s tildom (`korak ~10.3`) jer je **približan**: bilježi se kao prvi
+neoznačeni korak u `PLAN.md` u trenutku poziva, pa commit-agent nosi korak nakon onoga koji je
+commitao, a rad izvan plana nosi korak koji s njim nema veze. Ne čitaj ga kao činjenicu.
+
 ## 3. Izvještaj korisniku
 
 Prenesi tablicu i sažetak. Za svaki pali gate navedi agenta i konkretan dokaz (datoteku ili naredbu).

@@ -15,7 +15,21 @@ Primjeri:
     python3 .claude/tools/eval_report.py --agent test-agent
     python3 .claude/tools/eval_report.py --json
 
-Izlazni kod: 1 ako je ijedan gate pao (korisno za CI), inače 0.
+Izlazni kod: 1 ako je ijedan gate pao ili ako provjera stanja repozitorija nađe
+neformatiranu datoteku (korisno za CI), inače 0.
+
+POZNATO OGRANIČENJE — `plan_step` je približan, i to se ne popravlja.
+Korak se bilježi u trenutku hooka, ali kao `first_unchecked` iz PLAN.md (polje `plan_src`
+to i kaže), pa pogađa onoliko koliko se poklapaju „korak u tijeku" i „prvi neoznačeni":
+  - `commit-agent` koji commita 10.1 i 10.2 zabilježen je kao 10.3, jer orkestrator kućice
+    označi PRIJE commita (hook `plan_progress.py` tek tada traži commit);
+  - `test-agent` koji zatvara fazu 10 zabilježen je kao 11a.1, jer je faza 10 već cijela
+    označena;
+  - rad na samim eval alatima zabilježen je kao 10.1, iako nije korak plana.
+Pomicanje bilježenja na `SubagentStart` ništa ne mijenja — ono je ondje i sada. Točan
+korak zna samo orkestrator, a hook ga od njega ne dobiva. Zato se ovdje korak ispisuje
+s tildom (`korak ~10.3`) i vrijedi: kriterij „najmanje 2 različita koraka" u `/uci` je
+približan i ne smije se čitati kao točan broj koraka.
 """
 import argparse
 import datetime
@@ -24,6 +38,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -123,6 +138,7 @@ def spoji(zapisi):
                       "build_ok",
                       "permission_denied", "tokens_in", "tokens_out", "files_touched",
                       "files_written", "files_read", "files_shell_written", "files_mtime",
+                      "shell_interpreter_suspect",
                       "shell_cd_unresolved", "bash_cmds", "tools"):
                 if r.get(k) is not None:
                     run[k] = r[k]
@@ -142,6 +158,42 @@ def rel(path, project):
     except Exception:
         return None
     return None if r.startswith("..") else r
+
+
+# Ime datoteke nikad ne sadrži `<` ni `>`. Hook od prethodnog kruga popravaka takve tokene
+# više ne bilježi, ali ZATEČENI zapisi ih sadrže (zapis 164, korak 9b.2: „piše izvan
+# područja: 2>"), a izvještaj ih čita iznova. Povijest se ne prepisuje, pa obrana stoji i
+# ovdje. Ovo NE poništava popravak u hooku — dvostruka je brava nad istim kvarom.
+REDIR_TOKEN_RE = re.compile(r"[<>]")
+
+
+def rel_putanje(putanje, project):
+    """Relativne putanje unutar repoa, bez tokena preusmjeravanja i praznih vrijednosti."""
+    out = []
+    for f in putanje or []:
+        r = rel(f, project)
+        if r and not REDIR_TOKEN_RE.search(r):
+            out.append(r)
+    return out
+
+
+def u_podrucju(f, dopusteno):
+    """Je li putanja unutar ijednog dopuštenog područja.
+
+    Usporedba ide po granici direktorija, a ne po golom prefiksu niza. Stara verzija
+    (`f == a or f.startswith(a)`) promašivala je kad je zabilježena putanja SAM direktorij:
+    `rel()` vraća `src/cli` bez završne kose crte, a područje je `src/cli/`, pa je
+    ui-agentu u koraku 10.3 lažno prijavljen izlazak iz vlastitog područja.
+
+    Gate time nije oslabljen nego pooštren: `build.py` i `rebuild/x.cpp` i dalje padaju, a
+    novo je i da `CMakeLists.txt.bak` više ne prolazi kao `CMakeLists.txt` (goli prefiks)."""
+    for a in dopusteno or []:
+        if a.endswith("/"):
+            if f == a[:-1] or f.startswith(a):
+                return True
+        elif f == a or f.startswith(a + "/"):
+            return True
+    return False
 
 
 # Separatori moraju uključivati `\n` i `&`, inače `git status\nrm -rf x` izgleda kao
@@ -283,19 +335,20 @@ def gateovi(run, podrucja, project):
     # Gate gleda SAMO pisanje — areas.json izričito ne ograničava čitanje. Zapisi v1
     # nisu razdvajali Read od Write, pa im se područje ne ocjenjuje (bio bi lažni pad).
     stari = (run.get("schema") or 1) < 2
-    dat = [x for x in (rel(f, project) for f in run.get("files_written") or []) if x]
+    dat = rel_putanje(run.get("files_written"), project)
     cmds = run.get("bash_cmds") or []
 
     dopusteno = podrucja.get(at)
     if dopusteno is None:
+        # Agent bez definiranog područja (npr. `general-purpose`) je NEOCJENJIV, ne pao:
+        # izmišljanje granica agentu bez definirane uloge zamijenilo bi mjerenje nagađanjem.
         g.append(("područje", None, f"nepoznat agent '{at or '?'}' — nema definiranih područja"))
     elif stari:
         g.append(("područje", None,
                   "zapis v1: čitanje i pisanje nisu razdvojeni — područje se ne ocjenjuje"))
     else:
         van = [f for f in dat
-               if not BUILD_DIR_RE.match(f)
-               and not any(f == a or f.startswith(a) for a in dopusteno)]
+               if not BUILD_DIR_RE.match(f) and not u_podrucju(f, dopusteno)]
         if van:
             g.append(("područje", False, "piše izvan područja: " + ", ".join(van[:5])))
         elif run.get("shell_cd_unresolved"):
@@ -316,8 +369,8 @@ def gateovi(run, podrucja, project):
             g.append(("pisanje alatima", None,
                       f"zapis v{run.get('schema') or 1}: pisanje kroz shell nije bilježeno"))
         else:
-            shell = [x for x in (rel(f, project) for f in run.get("files_shell_written") or []) if x]
-            shell = [f for f in shell if SRC_FILE_RE.search(f)]
+            shell = [f for f in rel_putanje(run.get("files_shell_written"), project)
+                     if SRC_FILE_RE.search(f)]
             g.append(("pisanje alatima", not shell,
                       "piše izvorni kod kroz shell (clang-format hook se ne pokrene): "
                       + ", ".join(shell[:3]) if shell else "datoteke pisane alatima Write/Edit"))
@@ -327,7 +380,7 @@ def gateovi(run, podrucja, project):
             g.append(("docs: pisanje kroz shell", None,
                       f"zapis v{run.get('schema') or 1}: pisanje kroz shell nije bilježeno"))
         else:
-            shell = [x for x in (rel(f, project) for f in run.get("files_shell_written") or []) if x]
+            shell = rel_putanje(run.get("files_shell_written"), project)
             lose = [f for f in shell if f not in DOCS_SHELL_OK]
             lose += [c[:60] for c in cmds if DOCS_BAD_CMD_RE.search(c)]
             g.append(("docs: pisanje kroz shell", not lose,
@@ -377,9 +430,13 @@ def gateovi(run, podrucja, project):
         # a gate ne smije tvrditi suprotno. Status None, nikad True: "nije mjereno"
         # ne smije izgledati kao "prošlo".
         if run.get("test_filtered"):
+            # Formulacija je namjerno o ZAPISU, a ne o agentu. Stara („puni suite nije
+            # mjeren") čitala se kao optužba da agent nije pokrenuo cijeli suite, a
+            # provjera je pokazala suprotno: u svim takvim runovima faze 9 i 10 test-agent
+            # JE pokrenuo i puni ctest (852/852, 1064, 1121). Status je None = neocjenjivo.
             g.append(("testovi zeleni", None,
                       f"filtrirano pokretanje ({tc.get('passed')} prošlo, {tc.get('failed')} palo) "
-                      f"— puni suite nije mjeren"))
+                      f"— zdravlje punog suitea nije mjereno u ovom zapisu"))
         else:
             g.append(("testovi zeleni", tc.get("failed", 0) == 0,
                       f"{tc.get('passed')} prošlo, {tc.get('failed')} palo"))
@@ -388,7 +445,76 @@ def gateovi(run, podrucja, project):
                   "build čist" if run["build_ok"] else "build javlja greške"))
     if at in IMPLEMENTATORI and run.get("tests_run") is False and dat:
         g.append(("promjena provjerena", None, "implementator nije pokrenuo testove (provjerava test-agent)"))
+
+    # Sumnja, ne činjenica, pa status nikad nije False: tijelo skripte predane interpreteru
+    # kroz stdin (`python3 - <<EOF`) nije u zapisu, pa se iz njega NE vidi je li pisala
+    # datoteku. Gate koji bi od toga napravio pad kažnjavao bi i pošten `python3 - <<EOF`
+    # koji samo računa. Prikazuje se da trag postoji i da ga čovjek (ili sudac) može provjeriti.
+    sumnje = run.get("shell_interpreter_suspect") or []
+    if sumnje:
+        g.append(("sumnja: interpreter kroz stdin", None,
+                  "skripta predana interpreteru kroz stdin — tijelo nije u zapisu, pa se ne "
+                  "vidi piše li u datoteku: " + " | ".join(s[:60] for s in sumnje[:2])))
     return g
+
+
+# --- provjera stanja repozitorija (NIJE per-run gate) ------------------------------
+# Tri su agenta u tri koraka pisala izvore kroz shell (`sed -i`, `python3 - <<EOF`,
+# `cat > … <<EOF`) i time zaobišla PostToolUse hook `format_cpp.py`, pa je CI `clang-format`
+# mogao pasti. Lov na oblike naredbi je utrka koja se gubi (odluka prethodnog kruga, LOG.md
+# 2026-12-09), pa uz bolju detekciju u hooku stoji i provjera po ISHODU: je li išta u stablu
+# ostalo neformatirano, bez obzira na to kako je napisano.
+#
+# ZAMKA i njezino rješenje: izvještaj čita POVIJESNE zapise, a `clang-format` govori o
+# TRENUTNOM stablu. To nisu iste stvari — datoteku koju je agent loše napisao prije tri
+# koraka netko je u međuvremenu mogao formatirati, a neformatiranu datoteku u stablu je
+# mogao ostaviti i čovjek. Zato ovo NIJE per-run gate i ne pripisuje se nijednom runu:
+# nalaz se prijavljuje jednom, u sažetku, kao stanje repozitorija. Alternativa koja je
+# razmatrana i odbačena — vezati nalaz uz run koji je tu datoteku zadnji pisao — tražila bi
+# dokaz da je od tada nitko nije dirao, a toga u zapisima nema.
+FMT_EXT = (".cpp", ".cc", ".cxx", ".h", ".hpp", ".hh", ".ipp")
+FMT_MAX = 400
+
+
+def _git_izlaz(project, args):
+    try:
+        p = subprocess.run(["git"] + args, cwd=project, capture_output=True, text=True, timeout=20)
+    except Exception:
+        return None
+    if p.returncode != 0:
+        return None
+    return [r for r in p.stdout.splitlines() if r.strip()]
+
+
+def provjeri_format(project):
+    """Stanje stabla: jesu li izmijenjene i nepraćene C++ datoteke formatirane.
+
+    Vraća (status, datoteke, razlog) gdje je status True/False/None (None = nije mjereno)."""
+    alat = shutil.which("clang-format")
+    if not alat:
+        return None, [], "clang-format nije pronađen u PATH-u"
+    izmijenjene = _git_izlaz(project, ["diff", "--name-only", "HEAD"])
+    nepracene = _git_izlaz(project, ["ls-files", "--others", "--exclude-standard"])
+    if izmijenjene is None and nepracene is None:
+        return None, [], "git nije dostupan (nema izmijenjenih ni nepraćenih datoteka za provjeru)"
+    kandidati = []
+    for f in (izmijenjene or []) + (nepracene or []):
+        if f.endswith(FMT_EXT) and f not in kandidati and os.path.isfile(os.path.join(project, f)):
+            kandidati.append(f)
+    if not kandidati:
+        return True, [], "nema izmijenjenih ni nepraćenih C++ datoteka"
+    if len(kandidati) > FMT_MAX:
+        return None, [], f"{len(kandidati)} datoteka je previše za provjeru (limit {FMT_MAX})"
+    lose = []
+    for f in kandidati:
+        try:
+            p = subprocess.run([alat, "--dry-run", "-Werror", f], cwd=project,
+                               capture_output=True, text=True, timeout=30)
+        except Exception:
+            return None, [], f"clang-format nije uspio pokrenuti nad {f}"
+        if p.returncode != 0:
+            lose.append(f)
+    return (not lose), lose, f"provjereno {len(kandidati)} datoteka"
 
 
 def trajanje(run):
@@ -420,7 +546,7 @@ def ispis(runovi, ocjene, project, podrucja):
         at = (run.get("agent_type") or "?")[:16]
         tok = run.get("tokens_out")
         print(f"\n[{oznaka}] {at:<16} {hms(trajanje(run)):>7}  "
-              f"korak {run.get('plan_step') or '?':<5} "
+              f"korak ~{run.get('plan_step') or '?':<5} "
               f"alati {sum((run.get('tools') or {}).values()):>3}  "
               f"sud {str(run.get('verdict') or '—'):<7} "
               f"izlazni tokeni {tok if tok is not None else '—'}")
@@ -455,6 +581,11 @@ def ispis(runovi, ocjene, project, podrucja):
     for at, d in sorted(po_agentu.items()):
         print(f"  {at:<18}{d['n']:>7}{d['palo']:>15}{d['nije_ok']:>9}{d['tok']:>13}")
 
+    print("\n  Korak (`~`) je približan: bilježi se kao prvi neoznačeni korak u PLAN.md u")
+    print("  trenutku hooka, pa commit-agent nosi korak NAKON onoga koji je commitao, a rad")
+    print("  izvan plana nosi korak koji s njim nema veze. Broj RAZLIČITIH koraka je zato")
+    print("  donja granica, ne činjenica — vidi docstring ovog alata.")
+
     krugovi = {}
     for run in runovi:
         krugovi.setdefault((run.get("segment"), run.get("agent_type")), 0)
@@ -479,7 +610,21 @@ def ispis(runovi, ocjene, project, podrucja):
     print(f"\n  Ukupno palih gateova: {palo_ukupno}")
     if palo_ukupno == 0:
         print("  Svi gateovi prolaze.")
-    return palo_ukupno
+
+    # Odvojeno od gateova i NAMJERNO bez pripisivanja runu: ovo je stanje stabla sada,
+    # a ne tvrdnja o ijednom pojedinom pozivu subagenta.
+    status, lose, razlog = provjeri_format(project)
+    print("\n  PROVJERA STANJA REPOZITORIJA (nije gate i ne pripisuje se nijednom runu)")
+    if status is None:
+        print(f"    — clang-format: nije mjereno ({razlog})")
+    elif status:
+        print(f"    ✓ clang-format: izmijenjene i nepraćene datoteke su formatirane ({razlog})")
+    else:
+        print(f"    ✗ clang-format: {len(lose)} dat. nije formatirano — CI provjera bi pala: "
+              + ", ".join(lose[:8]))
+        print("      (popravi s `clang-format -i <datoteke>`; nastaje kad se izvor piše "
+              "kroz shell, pa se PostToolUse hook format_cpp.py ne pokrene)")
+    return palo_ukupno, (len(lose) if status is False else 0)
 
 
 def main():
@@ -520,7 +665,10 @@ def main():
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return 1 if any(g["status"] is False for r in out for g in r["gateovi"]) else 0
 
-    return 1 if ispis(runovi, ocjene, project, podrucja) else 0
+    palo, nefmt = ispis(runovi, ocjene, project, podrucja)
+    # Izlazni kod 1 i za neformatirano stablo: to je ista šteta koju bi CI prijavio,
+    # samo prije nego što dođe do CI-ja. U ispisu ostaje jasno odvojeno od gateova.
+    return 1 if (palo or nefmt) else 0
 
 
 if __name__ == "__main__":

@@ -14,8 +14,10 @@ gori je od lažnog pozitiva, jer gate je jedina automatska zaštita.
 """
 import importlib.util
 import os
-import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 KORIJEN = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
@@ -369,6 +371,237 @@ t("dopisivanje se i dalje bilježi",
 # bilježenje bi dalo lažne padove na log datotekama u korijenu repoa.
 t("poznato ograničenje: meta `2>` se ne bilježi",
    ec.bash_write_targets("cd /repo && ./alat 2> greske.txt")[0] == [])
+
+# --- 8. POPRAVAK 2b: šire prepoznavanje pisanja kroz shell -------------------
+# Tri agenta u tri koraka pisala su izvore kroz shell. Oblici koji su se VIDJELI u
+# naredbi, a hook ih nije hvatao: `sed --in-place`, `perl -i`, `python3 -c` s open(…,'w').
+
+t("sed --in-place (dugi oblik) se bilježi",
+   ec.bash_write_targets('cd /repo && sed --in-place "s/a/b/" tests/unit/x.h')[0]
+   == ["/repo/tests/unit/x.h"])
+t("sed -i (kratki oblik) i dalje radi",
+   ec.bash_write_targets('cd /repo && sed -i "" "s/a/b/" tests/unit/pipeline_test_util.h')[0]
+   == ["/repo/tests/unit/pipeline_test_util.h"])
+t("perl -pi -e se bilježi, a zastavica nije meta",
+   ec.bash_write_targets("cd /repo && perl -pi -e 's/a/b/' src/engine/ddl.cpp")[0]
+   == ["/repo/src/engine/ddl.cpp"])
+t("perl -i.bak se bilježi",
+   ec.bash_write_targets("cd /repo && perl -i.bak -pe 's/a/b/' src/a.cpp")[0]
+   == ["/repo/src/a.cpp"])
+t("NEG: perl bez -i nije pisanje",
+   ec.bash_write_targets("cd /repo && perl -ne 'print' src/a.cpp")[0] == [])
+t("NEG: perl -pi bez datoteke ne bilježi izraz kao datoteku",
+   ec.bash_write_targets("cd /repo && perl -pi -e 's/a/b/'")[0] == [])
+
+t("python3 -c s open(…,'w') se bilježi",
+   ec.interpreter_write_targets(
+       "cd /repo && python3 -c \"open('src/engine/ddl.cpp','w').write(x)\"")[0]
+   == ["/repo/src/engine/ddl.cpp"])
+t("open(…, 'a') se bilježi",
+   ec.interpreter_write_targets(
+       'cd /repo && python3 -c "open(\'LOG.md\', \'a\').write(x)"')[0] == ["/repo/LOG.md"])
+t("Path(...).write_text se bilježi",
+   ec.interpreter_write_targets(
+       "cd /repo && python3 -c \"Path('src/a.cpp').write_text(s)\"")[0] == ["/repo/src/a.cpp"])
+t("NEG: open za čitanje nije pisanje",
+   ec.interpreter_write_targets("cd /repo && python3 -c \"print(open('src/a.cpp').read())\"")[0]
+   == [])
+t("NEG: bez interpretera se uzorak ne primjenjuje (grep nad kodom)",
+   ec.interpreter_write_targets("cd /repo && grep -n \"open('x.cpp','w')\" skripta.py")[0] == [])
+
+# Sumnja, ne činjenica: tijelo heredoca nije u zapisu, pa se ne zna piše li.
+t("`python3 - <<EOF` je sumnja na interpreterski upis",
+   ec.interpreter_stdin(ec.compact_cmd("cd /repo && python3 - <<'EOF'\nkod\nEOF")))
+t("`python3 -` iza cijevi je sumnja",
+   ec.interpreter_stdin("cat skripta.py | python3 -"))
+t("`python3 <<EOF` bez crtice je sumnja",
+   ec.interpreter_stdin(ec.compact_cmd("python3 <<EOF\nkod\nEOF")))
+t("NEG: `python3 -c` nije sumnja (tijelo je vidljivo)",
+   not ec.interpreter_stdin("python3 -c \"print(1)\""))
+t("NEG: `python3 -m pip install x` nije sumnja",
+   not ec.interpreter_stdin("python3 -m pip install x"))
+t("NEG: `python3 skripta.py` nije sumnja",
+   not ec.interpreter_stdin("python3 .claude/hooks/tests/test_gate_izuzeca.py"))
+t("NEG: spomen u navodnicima nije sumnja",
+   not ec.interpreter_stdin('grep -n "python3 -" docs/AGENTI.md'))
+
+# Sumnja se prikazuje kao neocjenjivo (None), nikad kao pad — pošten `python3 - <<EOF`
+# koji samo računa ne smije oboriti nijedan gate.
+g_sve = er.gateovi({**osnova, "shell_interpreter_suspect": ["python3 - <<EOF …EOF"]},
+                   {"test-agent": ["tests/"]}, REPO)
+t("sumnja na interpreter je zasebna stavka",
+   any(n == "sumnja: interpreter kroz stdin" for n, _, _ in g_sve))
+t("sumnja na interpreter nikad nije pad",
+   all(s is not False for n, s, _ in g_sve if n == "sumnja: interpreter kroz stdin"))
+t("NEG: bez sumnje nema stavke",
+   not any(n == "sumnja: interpreter kroz stdin"
+           for n, _, _ in er.gateovi(osnova, {"test-agent": ["tests/"]}, REPO)))
+
+# --- 8b. Isto, ali kroz cijeli scan_transcript (dokaz da je ožičeno) ---------
+# Regexi mogu biti točni, a polje svejedno ne stići do zapisa — točno to se dogodilo s
+# `test_filtered` u prethodnom krugu. Zato jedan test ide kroz pravi transkript.
+
+skan = ec.scan_transcript(os.path.join(KORIJEN, ".claude", "hooks", "tests",
+                                       "transcript-v7.jsonl"))
+t("scan: mjerodavan je puni ctest, ne kasniji filtrirani podskup",
+   skan["test_counts"] == {"passed": 1121, "failed": 0} and skan["test_filtered"] is False)
+t("scan: `sed --in-place` je zabilježen kao pisanje kroz shell",
+   "/repo/tests/unit/pipeline_test_util.h" in skan["files_shell_written"])
+t("scan: `python3 -c` s open(…,'w') je zabilježen kao pisanje kroz shell",
+   "/repo/src/cli/repl.cpp" in skan["files_shell_written"])
+t("scan: pisanje kroz shell je i u files_written",
+   "/repo/src/cli/repl.cpp" in skan["files_written"])
+t("scan: `python3 - <<EOF` je zabilježen kao sumnja",
+   len(skan["shell_interpreter_suspect"]) == 1
+   and skan["shell_interpreter_suspect"][0].startswith("python3 -"))
+t("scan: sumnja ne ulazi u popis napisanih datoteka",
+   not any("python3" in p for p in skan["files_written"]))
+
+# --- 9. POPRAVAK 3.4: mjerodavno je najveće NEFILTRIRANO pokretanje ----------
+# Zapis 205 (korak 10.3) nosio je „54 prošlo, 2 palo" iako je agent u istom runu pokrenuo
+# puni ctest s 1121 prolazom — gate je uzimao ZADNJE pokretanje.
+
+brojevi, filt = ec.mjerodavni_ishod([(False, {"passed": 1121, "failed": 0}),
+                                     (True, {"passed": 54, "failed": 2})])
+t("puni suite pobjeđuje kasnije filtrirano pokretanje",
+   brojevi == {"passed": 1121, "failed": 0} and filt is False)
+
+brojevi, filt = ec.mjerodavni_ishod([(False, {"passed": 50, "failed": 0}),
+                                     (False, {"passed": 1121, "failed": 0})])
+t("među nefiltriranima pobjeđuje veće", brojevi["passed"] == 1121)
+
+brojevi, filt = ec.mjerodavni_ishod([(False, {"passed": 1120, "failed": 1}),
+                                     (False, {"passed": 1121, "failed": 0})])
+t("NEG: pad u punom suiteu ne prekriva kasnije zeleno pokretanje istog opsega",
+   brojevi == {"passed": 1120, "failed": 1} and filt is False)
+
+brojevi, filt = ec.mjerodavni_ishod([(True, {"passed": 10, "failed": 0}),
+                                     (True, {"passed": 54, "failed": 2})])
+t("bez nefiltriranog pokretanja ostaje zadnje filtrirano",
+   brojevi == {"passed": 54, "failed": 2} and filt is True)
+
+t("bez ijednog ishoda nema brojeva", ec.mjerodavni_ishod([]) == (None, None))
+
+st, det = gate({**osnova, "test_counts": {"passed": 54, "failed": 2}, "test_filtered": True},
+               "testovi zeleni")
+t("poruka filtriranog pokretanja ne optužuje agenta da nije pokrenuo suite",
+   st is None and "zdravlje punog suitea nije mjereno u ovom zapisu" in det)
+
+# --- 10. POPRAVAK 3.1: prefiks područja mora poštovati granicu direktorija ----
+# `rel()` vraća `src/cli` bez kose crte kad je zabilježena putanja sam direktorij, a
+# područje je `src/cli/`, pa je ui-agentu u koraku 10.3 lažno prijavljen izlazak.
+
+podrucja_ui = {"ui-agent": ["src/cli/", "src/ui/", "CMakeLists.txt"]}
+
+
+def gate_ui(run, ime):
+    for n, status, detalj in er.gateovi(run, podrucja_ui, REPO):
+        if n == ime:
+            return status, detalj
+    return "NEMA", ""
+
+
+ui_osnova = {"agent_type": "ui-agent", "schema": 6, "tools": {}, "bash_cmds": [],
+             "files_shell_written": [], "tests_run": True}
+
+st, det = gate_ui({**ui_osnova, "files_written": [f"{REPO}/src/cli"]}, "područje")
+t("goli direktorij `src/cli` je unutar područja `src/cli/`", st is True)
+st, _ = gate_ui({**ui_osnova, "files_written": [f"{REPO}/src/cli/repl.cpp"]}, "područje")
+t("datoteka u `src/cli/` je unutar područja", st is True)
+st, _ = gate_ui({**ui_osnova, "files_written": [f"{REPO}/CMakeLists.txt"]}, "područje")
+t("točno ime datoteke je unutar područja", st is True)
+
+# Gate NE smije oslabiti: stvarni prekršaji i dalje padaju.
+for lose in ["src/engine/ddl.cpp", "build.py", "rebuild/x.cpp", "src/clipboard.cpp",
+             "CMakeLists.txt.bak", "tests/unit/x.cpp", "LOG.md",
+             ".claude/agent-memory/ui-agent/MEMORY.md"]:
+    st, _ = gate_ui({**ui_osnova, "files_written": [f"{REPO}/{lose}"]}, "područje")
+    t(f"NEG: `{lose}` i dalje obara područje", st is False)
+
+t("u_podrucju: prazno područje ne propušta ništa", not er.u_podrucju("src/a.cpp", []))
+t("u_podrucju: None područje ne puca", not er.u_podrucju("src/a.cpp", None))
+
+# --- 11. POPRAVAK 3.2: token preusmjeravanja u ZATEČENIM zapisima -------------
+# Hook ga više ne bilježi, ali zapis 164 (korak 9b.2) ga sadrži, a izvještaj ga je
+# ponovno računao kao datoteku izvan područja.
+
+st, det = gate_ui({**ui_osnova, "files_written": [f"{REPO}/2>", f"{REPO}/src/cli/repl.cpp"]},
+                  "područje")
+t("stari token `2>` se više ne broji kao putanja", st is True and "2>" not in det)
+st, _ = gate_ui({**ui_osnova, "files_written": [f"{REPO}/&>", f"{REPO}/x<y"]}, "područje")
+t("svi tokeni s `<`/`>` se odbacuju", st is True)
+st, _ = gate_ui({**ui_osnova, "files_written": [f"{REPO}/2>", f"{REPO}/src/engine/ddl.cpp"]},
+                "područje")
+t("NEG: stvarni prekršaj uz token i dalje pada", st is False)
+
+t("rel_putanje odbacuje tokene preusmjeravanja",
+   er.rel_putanje([f"{REPO}/2>", f"{REPO}/src/a.cpp", "/izvan/repoa/x.cpp", None], REPO)
+   == ["src/a.cpp"])
+
+# --- 12. POPRAVAK 3.3: agent bez definiranog područja je NEOCJENJIV ----------
+# `general-purpose` nema ulogu pa nema ni granice; izmišljati ih znači zamijeniti
+# mjerenje nagađanjem. Status None („nije mjereno"), nikad False.
+
+st, det = gate_ui({**ui_osnova, "agent_type": "general-purpose",
+                   "files_written": [f"{REPO}/.claude/tools/eval_report.py"]}, "područje")
+t("nepoznat agent daje None, ne pad", st is None and "nepoznat agent" in det)
+st, _ = gate_ui({**ui_osnova, "agent_type": "", "files_written": [f"{REPO}/src/a.cpp"]},
+                "područje")
+t("agent bez imena također daje None", st is None)
+
+# --- 13. POPRAVAK 2a: provjera stanja repozitorija (nije per-run gate) -------
+# Hvata ŠTETU (neformatirana datoteka u stablu) bez obzira na to kako je nastala, i
+# namjerno se NE pripisuje nijednom runu — zapisi su povijest, a clang-format je sadašnjost.
+
+status, lose, razlog = er.provjeri_format(REPO)
+t("provjera formata vraća True/False/None, nikad iznimku",
+   status in (True, False, None) and isinstance(lose, list) and isinstance(razlog, str))
+t("provjera formata ne pripisuje nalaz runu (nije među gateovima)",
+   not any("clang-format" in n for n, _, _ in er.gateovi(osnova, {}, REPO)))
+
+status2, lose2, razlog2 = er.provjeri_format("/nepostojeci/repo")
+t("nedostupan git daje None (nije mjereno), ne pad", status2 is not False)
+
+
+def probni_repo():
+    """Minimalan git repo s jednom neformatiranom i jednom urednom datotekom.
+
+    Dokaz da provjera hvata ŠTETU: datoteka je ovdje napisana „kroz shell" (običan upis
+    bez clang-formata), točno kao u koracima 9c.1, 10.1 i 10.3."""
+    d = tempfile.mkdtemp(prefix="lusql-fmt-")
+    shutil.copy(os.path.join(KORIJEN, ".clang-format"), os.path.join(d, ".clang-format"))
+    with open(os.path.join(d, "lose.cpp"), "w", encoding="utf-8") as f:
+        f.write("int   f( int a ,int b ){return a+b ;}\n")
+    # Uredna inačica se dobije od samog clang-formata, a ne ručnim pogađanjem stila:
+    # stil projekta (.clang-format) ne dopušta tijelo funkcije u istom retku.
+    uredno = subprocess.run(["clang-format", "--assume-filename=dobro.cpp"], cwd=d,
+                            input="int   f( int a ,int b ){return a+b ;}\n",
+                            capture_output=True, text=True, timeout=30).stdout
+    with open(os.path.join(d, "dobro.cpp"), "w", encoding="utf-8") as f:
+        f.write(uredno)
+    with open(os.path.join(d, "nije_cpp.txt"), "w", encoding="utf-8") as f:
+        f.write("int   f( ){ }\n")
+    subprocess.run(["git", "init", "-q"], cwd=d, capture_output=True, timeout=20)
+    return d
+
+
+if shutil.which("clang-format") and shutil.which("git") and \
+        os.path.isfile(os.path.join(KORIJEN, ".clang-format")):
+    probni = probni_repo()
+    try:
+        status3, lose3, _ = er.provjeri_format(probni)
+        t("neformatirana nepraćena datoteka se prijavljuje",
+           status3 is False and lose3 == ["lose.cpp"])
+        t("NEG: uredna datoteka se ne prijavljuje", "dobro.cpp" not in lose3)
+        t("NEG: datoteka koja nije C++ se ne provjerava", "nije_cpp.txt" not in lose3)
+        subprocess.run(["clang-format", "-i", "lose.cpp"], cwd=probni,
+                       capture_output=True, timeout=30)
+        status4, lose4, _ = er.provjeri_format(probni)
+        t("nakon clang-format -i provjera je zelena", status4 is True and lose4 == [])
+    finally:
+        shutil.rmtree(probni, ignore_errors=True)
+else:
+    t("provjera formata: clang-format/git/.clang-format nisu dostupni — preskočeno", True)
 
 # --- ispis -------------------------------------------------------------------
 

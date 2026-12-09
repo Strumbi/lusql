@@ -1,0 +1,1 @@
+{"hook_event_name": "PreToolUse", "session_id": "FIXTURE-TEST", "agent_id": "ag-storage-001", "agent_type": "storage-agent", "cwd": ".", "tool_name": "Write", "tool_input": {"file_path": "src/index/hash_index.cpp", "content": "// kod"}}
