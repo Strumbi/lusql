@@ -44,6 +44,7 @@ add_executable(lusql_tests
   unit/plan_printer_test.cpp
   unit/select_test.cpp
   unit/btree_index_test.cpp
+  unit/buffer_pool_test.cpp
   unit/hash_index_test.cpp
   unit/value_key_test.cpp
   unit/ident_test.cpp

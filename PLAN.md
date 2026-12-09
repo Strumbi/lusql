@@ -253,7 +253,7 @@ lusql/
 ### 11b. Pager i buffer pool
 
 - [x] 1. `Pager`: čita/piše stranicu po `(file, page_id)` (`pread/pwrite`), alocira nove stranice.
-- [ ] 2. `BufferPool(capacity)`: `fetch(page) -> PageHandle` (pin), `unpin(dirty)`, LRU lista (`std::list` + `unordered_map`), izbacivanje samo nepinanih stranica, prljava se zapisuje prije izbacivanja.
+- [x] 2. `BufferPool(capacity)`: `fetch(page) -> PageHandle` (pin), `unpin(dirty)`, LRU lista (`std::list` + `unordered_map`), izbacivanje samo nepinanih stranica, prljava se zapisuje prije izbacivanja.
 - [ ] 3. Invarijanta: broj stranica u memoriji **nikad** > `capacity` (assert + test).
 - [ ] 4. Brojači: `hits`, `misses`, `evictions` — izloženi preko `.stats` meta-naredbe.
 - [ ] 5. Scan iterator drži pinanu samo trenutnu stranicu → rad s podacima većima od memorije.
