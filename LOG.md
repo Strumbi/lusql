@@ -1679,3 +1679,41 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
 - **Dvije odluke korisnika:** (1) pravilo vrijedi **bez iznimke**, bez izuzeća za „trivijalne" ili dokumentacijske korake; blaža varijanta odbijena jer ostavlja prostor za točno ono što se dogodilo u fazi 10. (2) **Bez mehaničke provjere:** dopuna hooka koja bi upozorila na dvije ili više kućica u jednom Editu razmotrena je i odbijena; ostaje zapisano pravilo.
 - **Posljedica:** `6eee6a1` nosi šest koraka, pa `git bisect` i revert pojedinog koraka nisu mogući bez ručnog razdvajanja.
 - Testovi: nema (samo dokumentacija).
+
+## 2026-12-09 — Faza 11, komad 11a (koraci 11a.1–11a.5): format na disku
+- **Što je napravljeno:** format zapisa na disku, bez pagera i buffer poola (11b) te bez journala i `PersistentStorage` (11c). Kod zasad **nitko ne poziva**; povezuje se u 11b/11c.
+  - Nove datoteke u `src/storage/`: `db_dir.{h,cpp}`, `page_format.{h,cpp}`, `row_codec.{h,cpp}`, `page_handle.h`, `page_source.h`, `table_heap.{h,cpp}`. U `CMakeLists.txt` dodana 4 `.cpp` u `lusql_core`.
+  - Testovi u `tests/unit/`: `page_source_fake.h` (dvojnik `VectorPageSource`), `db_dir_test.cpp`, `page_format_test.cpp`, `row_codec_test.cpp`, `table_heap_test.cpp`; 4 `.cpp` dodana u `tests/CMakeLists.txt`.
+- **Odluke za cijelu fazu 11 (orkestrator/korisnik):**
+  - **Bez novih `ErrorKind` vrijednosti**, `include/lusql/error.h` se ne dira. „Red veći od stranice" → `errors::unsupported`, I/O greška → `errors::internal`, loši bajtovi na disku → `errors::corrupt`. Razlog: `Io` se kasnije može dodati bez izmjene napisanog koda, a objavljenu enum vrijednost teško je maknuti; promjena javnog API-ja usred najveće faze povukla bi §12, tablicu sljedivosti, `errorKindName()` i golden `errors_all_kinds.out`. **Priznata cijena:** pun disk korisniku javlja `internal error: …`, što je blago netočno; dokumentira se kao poznato ograničenje.
+  - **`flock` ulazi u fazu 11**, iako nije korak u PLAN.md (svjesno proširenje opsega), u koraku 11c.5 (`PersistentStorage::open`). Razlog: bez toga crash testovi s `fork()` i faza 12 (web UI + REPL nad istim direktorijem) mogu neprimijećeno korumpirati bazu. U 11a je ime `kLockFile` samo rezervirano.
+  - **Bez zastavice za isključivanje `fsync`a u testovima.** Predložena `PersistentOptions::fsync = false` odbijena: testovi bi išli drugim putem trajnosti od produkcijskog. Vraćamo se na to samo ako suite prijeđe ~60 s, s izmjerenim brojkama.
+  - **Običan `fsync`, ne `F_FULLFSYNC`.** Model pada iz §15 je `kill -9`; ubijanje procesa ne gubi sadržaj page cachea, gubi ga tek nestanak struje, što nije u opsegu §9. `F_FULLFSYNC` bi znatno usporio testove bez dobitka.
+- **Odluke iz implementacije (storage-agent):**
+  - Stranica je 4096 B, header 16 B (`page_id` u32, `page_type` u8, rezervirano u8, `slot_count` u16, `free_space_ptr` u16, `frag_bytes` u16, `checksum` u32 = FNV-1a-32). Slot je 6 B (`offset` u16, `length` u16, `flags` u8, rezervirano u8). Zastavice: 0 LIVE, 1 DELETED, 2 FORWARDED, 4 MOVED. `kMaxRecord` = 4074 B.
+  - **Stranica 0 je meta stranica** (magic `LUSQLTBL`, verzija, `page_size`, `table_id`, `live_rows`), pa RID-ovi počinju od stranice 1. Broj stranica se ne sprema nego računa iz veličine datoteke; veličina koja nije višekratnik 4096 daje `corrupt`.
+  - **Alokacija zapisa je `max(length, 6)`, a slot čuva stvarnu duljinu.** Zapis kraći od 6 B ne dopunjava se nulama u slotu (inače bi `decodeRow` javio višak bajtova); dopuna postoji samo u alokaciji, da forward pointer (6 B) uvijek stane na mjesto starog zapisa.
+  - **Insert ide samo na zadnju stranicu** (ili novu); prostor ranijih stranica nikad ne prima nove inserte. Posljedica: redoslijed RID-a = redoslijed umetanja = redoslijed scana, kao u `InMemoryStorage`, pa golden izlazi i uzlazni redoslijed iz `IndexScan` ostaju identični nad oba storagea. Cijena je neiskorišten prostor obrisanih redaka.
+  - **Forward ima najviše jedan skok.** Update proslijeđenog reda prvo pokušava na ciljnom slotu; ako ne stane, novi cilj zamjenjuje stari (stari postaje DELETED) i home pointer se preusmjeri. Lanci ne nastaju; red se ne vraća „kući".
+  - `validate()` uz zastavice, granice i preklapanje provjerava i **zbroj prostora**: `Σalloc + frag_bytes == 4096 − free_space_ptr`. DELETED mora imati `length 0`, FORWARDED `length 6`.
+  - Tombstone ima `offset 0` i `length 0`; oslobođeni bajtovi se nuliraju. `compact()` pakira zapise u redoslijedu slotova i nulira prazninu, pa su stranice deterministične. `slot_count` nikad ne pada i slotovi se ne recikliraju.
+  - **`decodeRow` vraća `std::optional<Row>` i ne baca**; pozivatelj baca `corrupt("table N rid (p,s): bad record")`. `encodedSize`/`encodeRow` bacaju `internal` za red širi od `types`, nepodudaran tip ili više od 65535 vrijednosti.
+  - Kodiranje reda: `u16 col_count` + null bitmapa (LSB-first) + vrijednosti (Integer i64 8 B, Double `bit_cast` 8 B bit-točno, Boolean u8, Text u32 duljina + bajtovi). Kraći red se dekodira kakav jest, a dopunu NULL-ovima radi storage; zato `ADD COLUMN` ne prepisuje retke.
+  - **`Prepared*` strukture kopiraju zapis**, pa pozivatelj ne mora držati bajtove do `apply()`. `apply()` je `noexcept` i dira samo već pinane stranice (validate-then-apply na razini stranice).
+  - **`prepare*` smije ostaviti dodanu praznu data stranicu** ako kasnije nešto baci; prazna stranica je valjana. Meta stranica i prva data stranica stvaraju se u `prepareInsert`, ne pri otvaranju.
+  - `PageSource::write()` zove se u `prepare*` samo za stranice koje su već postojale i dedupliciran je po stranici; to je točka na koju se u 11c.2 kači journal.
+  - `PageHandle` pamti `page_id`; `PinOwner` ima `unpin(frame) noexcept` i `markDirty(frame) noexcept`.
+  - `tableIdFromFileName` prihvaća samo kanonski oblik (bez vodećih nula, id u [1, 2^32−1], točan sufiks `.tbl`).
+  - Dodatne `corrupt` poruke uz one iz plana: `table N page P: bad page type` i `table N page P: bad slot S (overlapping records)`.
+- **Testovi (brojke provjerene izravnim pokretanjem):**
+  - Cijeli suite: prije 1121 prošlih / 0 palih / 8 preskočenih, poslije **1234 / 0 / 8**. 113 novih testova, svi prolaze uz ASan/UBSan.
+  - Po koracima: 11a.1 — 16; 11a.2 — 41; 11a.3 — 21; 11a.4 — 26 (uključujući property test); 11a.5 — 9.
+  - **Property test** `TableHeapProperty.RandomOpsMatchModelAndKeepPagesValid`: 6000 nasumičnih insert/update/remove, fiksni seed 20260101, zapisi 1–4074 B, naspram modela `std::map<RID, Bytes>`. Svakih 400 operacija provjerava `validate()` svih stranica, scan naspram modela, `liveRows` i da je broj pinova 0. Trajanje ~390 ms.
+  - Granica: 4074 B prolazi, 4075 B daje `ErrorKind::Unsupported` s porukom `unsupported: row too large: 4075 bytes, page limit is 4074 bytes`. Neuspjeli insert na praznoj tablici ostavlja `pageCount() == 0`, bez `write()` najava, `markDirty` i pinova, jer provjera veličine baca prije ikakva dodira stranice.
+  - Build čist uz `-Werror`; `clang-format --dry-run -Werror` prolazi nad svih 15 izmijenjenih/novih datoteka. Deterministički eval izvještaj: 4 poziva subagenata, 0 palih gateova.
+- **Otvoreno / sljedeće:**
+  - Slijedi 11b (Pager, BufferPool s LRU, brojači i `.stats`, scan s jednim pinom), pa 11c (atomarni catalog, rollback journal, redoslijed DDL-a, oporavak, `PersistentStorage`, `Engine::persistent()`, `--db`).
+  - Fizički `append()` u `prepareInsert` znači da journal u 11c.2 mora pamtiti **veličinu datoteke** (truncate pri rollbacku), a ne samo stare slike stranica; već je predviđeno zapisom `FILE_SIZE`.
+  - Nije pokriveno u 11a, čeka 11b/11c: trajnost (`kill -9`, `fsync`, prave datoteke kroz `PageSource`), ponašanje uz mali buffer pool i izbacivanje stranica, te greške iz `PageSource` usred prepare faze (fault injection dolazi u 11c).
+  - `slotCount` je u16, a na 4 kB stranici slotovi ne mogu prijeći 340, pa preljev nije dostižan (po retku 6 B slota + najmanje 6 B alokacije zapisa `kMinAlloc` = 12 B; (4096 − 16 B headera) / 12 = 340).
+  - Test-agent **nije radio negativni dokaz** („da test doista ima zube") jer bi tražio mutaciju `src/`, što je pravilom zabranjeno; zube testova zaključuje iz strukture asercija (točni bajtovi, snimke prije/poslije).
