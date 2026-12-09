@@ -508,6 +508,46 @@ TEST_F(BufferPoolTest, RefetchAfterDiscardWhilePinnedReadsFreshCopyFromDisk) {
     EXPECT_EQ(io_.reads(K(0)), 2); // svježa kopija je rezidentna
 }
 
+// markDirty() NAKON discard() na pinanom handleu ponovno diže dirty uz discarded == true;
+// stats() i flush() to moraju ignorirati (uvjet !f.discarded).
+TEST_F(BufferPoolTest, MarkDirtyAfterDiscardOnPinnedHandleIsNotCountedInStatsDirty) {
+    auto held = pool_.fetch(K(0));
+    pool_.discard(kT);
+    held.markDirty();
+    EXPECT_EQ(pool_.stats().dirty, 0u);
+    EXPECT_EQ(pool_.stats().resident, 1u); // frame je još zauzet do unpina
+}
+
+TEST_F(BufferPoolTest, MarkDirtyAfterDiscardOnPinnedHandleIsNeverFlushed) {
+    auto held = pool_.fetch(K(0));
+    held.data()[0] = 0x77;
+    pool_.discard(kT);
+    held.markDirty();
+    pool_.flush(kT);
+    EXPECT_EQ(io_.writes(K(0)), 0);
+    EXPECT_EQ(io_.total_writes, 0);
+    EXPECT_EQ(io_.diskPage(K(0))[0], 1); // disk je nepromijenjen
+}
+
+TEST_F(BufferPoolTest, MarkDirtyAfterDiscardWritesNothingOnUnpinAndFreesFrameThen) {
+    auto held = pool_.fetch(K(0));
+    pool_.discard(kT);
+    held.markDirty();
+    pool_.flush(kT);
+    EXPECT_EQ(pool_.stats().resident, 1u);
+    held.release();
+    EXPECT_EQ(io_.total_writes, 0);
+    EXPECT_EQ(pool_.stats().resident, 0u);
+    EXPECT_EQ(pool_.stats().dirty, 0u);
+    pool_.flush(kT);
+    EXPECT_EQ(io_.total_writes, 0);
+    // Frame je slobodan: pool se može puniti do kapaciteta bez izbacivanja i zapisa.
+    std::vector<PageHandle> pins;
+    for (std::uint32_t i = 10; i < 10 + kCap; ++i)
+        pins.push_back(pool_.fetch(K(i)));
+    EXPECT_EQ(io_.total_writes, 0);
+}
+
 TEST_F(BufferPoolTest, PageHandleIsMoveOnly) {
     static_assert(!std::is_copy_constructible_v<PageHandle>);
     static_assert(!std::is_copy_assignable_v<PageHandle>);

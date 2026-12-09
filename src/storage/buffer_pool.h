@@ -2,7 +2,10 @@
 // samo nepinanih stranica, prljava stranica se zapisuje prije izbacivanja. Ne zna za journal.
 //
 // Svaki frame je u točno jednoj od tri liste (free_, lru_, pinned_), a prelazi među njima
-// idu kroz splice, pa nema alokacije u vrućem putu.
+// idu kroz splice, bez alokacije čvorova liste. U vrućem putu nema alokacije frameova ni
+// stranica (frameovi se alociraju jednom u konstruktoru). Jedina alokacija pri dohvatu nove
+// stranice je čvor unordered_mapa u emplace; reserve osigurava samo bucketove, a erase taj
+// čvor oslobađa pri izbacivanju.
 #pragma once
 
 #include "storage/page_handle.h"

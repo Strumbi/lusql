@@ -1717,3 +1717,64 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
   - Nije pokriveno u 11a, čeka 11b/11c: trajnost (`kill -9`, `fsync`, prave datoteke kroz `PageSource`), ponašanje uz mali buffer pool i izbacivanje stranica, te greške iz `PageSource` usred prepare faze (fault injection dolazi u 11c).
   - `slotCount` je u16, a na 4 kB stranici slotovi ne mogu prijeći 340, pa preljev nije dostižan (po retku 6 B slota + najmanje 6 B alokacije zapisa `kMinAlloc` = 12 B; (4096 − 16 B headera) / 12 = 340).
   - Test-agent **nije radio negativni dokaz** („da test doista ima zube") jer bi tražio mutaciju `src/`, što je pravilom zabranjeno; zube testova zaključuje iz strukture asercija (točni bajtovi, snimke prije/poslije).
+
+## 2026-12-09 — Faza 11, komad 11b (koraci 11b.1–11b.5): Pager, buffer pool, brojači i scan većih podataka
+- **Što je napravljeno:** pet koraka, pet commita: 11b.1 `d5c27ad` (Pager), 11b.2 `5f475c4` (BufferPool s LRU), 11b.3 `5ff7c07` (invarijanta kapaciteta), 11b.4 `89f3201` (brojači i `.stats`), 11b.5 `9a39da9` (`PoolPageSource`).
+  - Nove datoteke: `src/storage/{page_io.h, pager.{h,cpp}, buffer_pool.{h,cpp}, pool_stats.h, pool_page_source.{h,cpp}}`; testovi `tests/unit/{pager_test.cpp, buffer_pool_test.cpp, page_io_fake.h, engine_storage_stats_test.cpp, stats_storage.h, pool_page_source_test.cpp}`.
+  - Izmijenjeni: `src/storage/storage_engine.h`, `include/lusql/engine.h`, `src/engine/engine.cpp`, `src/cli/repl.cpp`, oba `CMakeLists.txt`.
+- **Odluke 11b.1 (`Pager`):**
+  - Jedna datoteka po tablici (`<id>.tbl`), fd-ovi se otvaraju lijeno i čuva ih RAII; `pread`/`pwrite` imaju petlje za EINTR i kratki I/O.
+  - `write` žigosa FNV-1a-32 checksum, `read` provjerava checksum i `page_id`. `pageCount` se računa iz veličine datoteke.
+  - `Pager` prima `std::filesystem::path`, a ne `DbDir&`, jer je `dbdir` iz 11a.1 namespace s funkcijama, a ne klasa.
+  - `pageCount` i `read` ne stvaraju datoteku; samo `write` koristi `O_CREAT`, pa tada označava da direktorij treba `syncDir`.
+  - **`page beyond end of file` je `corrupt`, ne `internal`** (odluka orkestratora). Realan put do te greške je korumpiran forward pointer koji pokazuje na nepostojeću stranicu, dakle loši bajtovi na disku; da je `internal`, korisnik bi za oštećenu bazu dobio „internal error", što §12 ne želi.
+  - `PageIO` je zasebno sučelje (`page_io.h`), da `BufferPool` ne ovisi izravno o `Pager`u i da ga testovi mogu lažirati.
+- **Odluke 11b.2 (`BufferPool`):**
+  - Frameovi se alociraju jednom u konstruktoru; `unordered_map` dobiva `reserve(capacity)`. Tri liste (slobodni, LRU, pinani) i `splice` pri pinu i unpinu; `splice` ne alocira čvorove liste. **Ali `map_.emplace` pri dohvatu nove stranice alocira čvor `unordered_map`-a**, koji `erase` oslobađa pri izbacivanju; `reserve` unaprijed osigurava samo bucketove. Hit-put dakle ne alocira, a miss-put alocira jedan čvor mape. Komentar u `src/storage/buffer_pool.h` ispravljen je u istom smislu.
+  - Prljava žrtva se zapisuje prije izbacivanja. **Ako taj zapis baci, žrtva ostaje rezidentna i prljava**, a `fetch` baca.
+  - `discard` pinanog framea je **odgođen**: frame se oslobađa tek pri zadnjem `unpin`, bez zapisa.
+  - **Minimalni kapacitet je 8 stranica**, jer nested-loop join s k tablica drži k pinova, plus jedan za forward pointer, plus jedan za `get` iz IndexScana, a DML `prepare` drži do tri.
+- **Odluke 11b.3 (invarijanta kapaciteta):**
+  - `resident()` i `maxResident()` uz `assert(resident_ <= capacity)` u privatnom `noteOccupied()`.
+  - Brojač raste tek kad frame stvarno prijeđe iz slobodnih u mapu, a pada pri izbacivanju žrtve (nakon uspješnog zapisa), pri `discard` nepinanog framea i pri zadnjem `unpin` odbačenog framea.
+  - **`NDEBUG` gasi assert**, pa invarijantu u testovima pokriva `EXPECT_LE` nad `resident()` i `maxResident()`; to vrijedi i u Release buildu.
+- **Odluke 11b.4 (brojači i `.stats`):**
+  - Semantika: hit = `fetch` našao ključ rezidentnim; miss = `fetch` pročitao kroz `PageIO::read`, **tek nakon uspješnog** čitanja; eviction = izbačena žrtva (čista ili prljava). `create` ne broji ni hit ni miss, ali eviction koji izazove se broji. Neuspjelo čitanje ne ulazi ni u jedno, pa vrijedi **`hits + misses == broj uspješnih fetch poziva`**. `discard` i odgođeno odbacivanje nisu evictioni. Ako zapis prljave žrtve baci, eviction se ne broji.
+  - Brojači su `std::uint64_t`, rastu monotono, **bez resetiranja** (§9 traži da budu izloženi, ne upravljivi).
+  - `PoolStats` je u zasebnom `src/storage/pool_stats.h`, da `storage_engine.h` ne mora uključiti `buffer_pool.h`; pool je niža razina i ta bi ovisnost išla u krivom smjeru.
+  - `StorageEngine::poolStats()` je virtualna sa **zadanim `nullopt`**, pa `InMemoryStorage` i testni dvojnici ostaju nepromijenjeni.
+  - `Engine::storageStats()` vraća `StorageStats` s `std::optional<PoolStatsView>`; `PoolStatsView` **zrcali** `PoolStats` jer javni API ne smije uključivati interne headere.
+  - **Polje `persistent` iz izvornog plana je izostavljeno**: do koraka 11c ne postoji trajni storage, pa bi uvijek bilo `false`, što je mrtvo i zavaravajuće. Dodaje se u 11c ako zatreba.
+  - `storage/pool_stats.h` dodan je na popis `LUSQL_ENGINE_ALLOWED` u `tests/CMakeLists.txt`, da ovisnost Enginea o `PoolStats` bude **eksplicitna** umjesto prešutne preko `storage_engine.h`. Prešutna je krhka: da `storage_engine.h` prestane uključivati `pool_stats.h`, `engine.cpp` bi puknuo bez ijedne promjene u sebi.
+  - `.stats` ispisuje četiri retka kad pool postoji, inače `stats: in-memory storage (no buffer pool)`. Polje `dirty` se **ne** ispisuje (interno je, služi provjeri write-througha u 11c.4).
+  - **Pool još nije povezan ni s jednim storageom**, pa `poolStats()` u praksi vraća `nullopt` do koraka 11c.2; put s poolom pokriven je podvaljenim storageom u testovima.
+- **Odluke 11b.5 (`PoolPageSource`):**
+  - `pageCount()` drži vlastiti brojač (iz `pager.pageCount`, povećan u `append()`). Veličina datoteke se ne čita svaki put jer dodane stranice žive u poolu kao prljave dok ih ne zapiše flush ili izbacivanje; datoteka kasni, pa bi `append()` dodijelio već zauzet `page_id`.
+  - `append()` povećava brojač **tek nakon uspješnog** `create`, pa neuspjeh ne ostavlja rupu u numeraciji.
+  - **`write()` je zasad no-op.** Označavanje prljavim radi `TableHeap` kroz `PageHandle::markDirty()`; da `write()` sam radi `fetch` + `markDirty`, lažno bi povećao brojač `hits` i mogao bi baciti kad je pool pun. Tu se u 11c.2 kači rollback journal (`TODO(11c.2)`).
+  - **Invarijanta pinova:** scan drži najviše jednu pinanu stranicu između poziva `next()`, plus najviše jednu prolazno dok slijedi forward pointer. Tekst koraka 11b.5 kaže „samo trenutnu stranicu", što ne pokriva forward pointere; invarijanta je zato precizirana u komentaru i izmjerena testovima, a kod nije mijenjan.
+- **Testovi (brojke provjerene izravnim pokretanjem):**
+  - Suite: **1236 → 1381 ukupno** (1373 prošla, 8 preskočenih, 0 palih). `ctest` preskočene uračunava u ukupni broj. Od toga je 1378 stanje na kraju pet koraka (1370 prošlih, 8 preskočenih), a **3 testa dodana su naknadno, nakon nalaza ocjene** (vidi ispravak o „ekvivalentnom mutantu" niže).
+  - Po koracima: 11b.1 — 24; 11b.2 — 49; 11b.3 — 15; 11b.4 — 30; 11b.5 — 24.
+  - Scan nad tablicom od ~111 stranica kroz pool od **8** vraća svih 440 redaka ispravnim redoslijedom uz `maxResident == 8` i preko 100 izbacivanja; to je mjereni dokaz rada s podacima većima od memorije.
+  - **Negativni dokazi** (mutacije u kopiji stabla u scratchpadu, `src/` nije mijenjan): 11b.3 jedna mutacija obara dva testa; 11b.4 četiri mutacije, tri ubijene, a četvrta (uvjet `!f.discarded` u `stats()`) je bila **pogrešno proglašena ekvivalentnim mutantom** („redundantan jer `discard()` ionako gasi `dirty`"); 11b.5 tri mutacije, sve ulovljene.
+  - **Ispravak presude o „ekvivalentnom mutantu":** `BufferPool::markDirty()` **ne provjerava** `discarded`, pa je moguć slijed `fetch` → `discard` (gasi `dirty`) → `held.markDirty()`, nakon kojeg je frame `dirty = true` **uz** `discarded = true`. Uvjet `!f.discarded` zato **nije** redundantan ni u `stats()` ni u `flush()`. Bez njega bi `stats().dirty` brojao odbačeni frame, a **`flush()` bi odbačenu stranicu zapisao na disk**, što je ozbiljnija posljedica od brojača.
+  - Rupa je bila **u testovima, ne u kodu**: oba uvjeta postoje u `src/storage/buffer_pool.cpp` (`stats()` redak 104, `flush()` redak 115), pa produkcijski kod nikad nije bio neispravan.
+  - Naknadno su dodana **3 testa** koja slijede `fetch → discard → markDirty` na pinanom handleu: `stats().dirty == 0`; `flush()` ne zapisuje ništa; `unpin` ne zapisuje ništa i tek tada oslobađa frame. Ponovljeni negativni dokaz: mutacija u `stats()` obara točno jedan test, mutacija u `flush()` obara dva, a nijedna mutacija nije ekvivalentna. Suite: **1378 → 1381**.
+  - **Pouka:** presuda „ekvivalentni mutant" zahtijeva provjeru **svih** putova koji dovode do mutiranog uvjeta (ovdje `markDirty`), inače zatvara stvarnu rupu u pokrivenosti.
+  - `.help` je **sada zaključan doslovnom usporedbom**. Prije nije bio: stari test ga je uspoređivao s `helpText()` (samopotvrda) i inače tražio podnizove, pa dodavanje retka za `.stats` nije oborilo nijedan test.
+- **Proces (pouka, uz raniji unos o pravilu „jedan korak, jedan commit"):**
+  - Pri commitanju koraka **11a.4** radno stablo je greškom prepisano reduciranim kopijama, pa su `checkRecordSize` i devet testova `RecordSize` nestali i morali su se napisati ponovno. Uzrok: koraci 11a.4 i 11a.5 bili su implementirani zajedno u istim datotekama, pa je naknadno razdvajanje tražilo stageiranje izmijenjenog sadržaja.
+  - **Pouka:** kad implementacija pokrije više koraka u istim datotekama, naknadno razdvajanje je skupo i rizično. U komadu 11b posao je zato od početka složen tako da granice koraka padaju na granice datoteka ili da su koraci dodatni prolazi (11b.3, 11b.4), pa razdvajanja nije ni bilo.
+  - Od tada se uz svaki commit provjeravaju `md5` sume datoteka prije i poslije, kao mehanički dokaz da radno stablo nije dirano.
+  - **Lažni pozitiv gatea `područje` pri ocjeni komada 11b:** gate je za test-agenta pao uz poruku „piše izvan područja: **cmake**". Provjereno je da je lažni pozitiv, **treći iz iste obitelji** (nakon tokena `2>` i prefiksa `src/cli` bez kose crte).
+  - Uzrok: regex u `.claude/hooks/eval_capture.py` (`BASH_WRITE_RES`, obrazac za `cp|mv|install`) pretpostavlja oblik `cp IZVOR ODREDIŠTE` s **dva** operanda. Naredba je bila `cp -R CMakeLists.txt cmake include src tests bench "$S/neg/"`, pa je kao „odredište" uzet **drugi** operand (`cmake`), umjesto zadnjeg tokena. Putanja je zatim razriješena naspram repoa i prijavljena kao pisanje izvan područja `tests/`.
+  - Agent nije zapisao ništa u repo: `git status` je bio čist, a svih pet commita komada 11b provjereno je datoteku po datoteku.
+  - Popravak alata nije rađen u ovoj fazi (promjena izvan koraka PLAN.md); ostaje kandidat za `chore/` granu na čistom stablu, zajedno s `/uci` nakon faze.
+  - **Commit `69e26ca` (11a.4) nije `clang-format` čist**, jer je njegov sadržaj došao iz scratchpad kopija koje nisu prošle kroz hook. Svih pet commita komada 11a ipak se gradi i prolazi testove (provjereno u zasebnom worktreeju: 1137, 1180, 1201, 1227, 1236 testova). Odlučeno je **ne** prepisivati povijest zbog kozmetike na jednom međukoraku, jer CI provjerava vrh grane i `main`, a oba su čista.
+- **Otvoreno / sljedeće:**
+  - Slijedi komad **11c** (šest koraka): atomarni catalog, rollback journal, redoslijed DDL-a pri killu, write-through, pokretanje i oporavak, te `PersistentStorage` koji sve spaja i oživljava `--db`.
+  - `PageHandle::data()` ostaje čitljiv nakon `discard` pinanog framea sve do `unpin`; bitno za `DROP TABLE` u 11c.3.
+  - `Pager` ne brani `pwrite` iza kraja datoteke (stvara rupu); odgovornost za redoslijed je na pozivatelju, što journal u 11c.2 mora poštovati.
+  - `PoolPageSource` čuva `pager_` koji se zasad ne koristi (`(void)pager_`); predviđen je za journal u 11c.2.
+  - `decodeRow` ne provjerava da su neiskorišteni bitovi null bitmape nula (`row_codec.cpp`); nije zahtjev plana, kandidat za pooštravanje u 11c kad se obrađuje korupcija.
