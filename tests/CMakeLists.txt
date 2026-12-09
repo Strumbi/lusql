@@ -18,6 +18,8 @@ add_executable(lusql_tests
   unit/binder_rebind_test.cpp
   unit/binder_select_test.cpp
   unit/binder_types_test.cpp
+  unit/cli_format_test.cpp
+  unit/cli_repl_test.cpp
   unit/catalog_serialize_test.cpp
   unit/catalog_storage_index_test.cpp
   unit/catalog_test.cpp
@@ -26,6 +28,11 @@ add_executable(lusql_tests
   unit/ddl_test.cpp
   unit/dml_atomicity_test.cpp
   unit/dml_test.cpp
+  unit/engine_errors_test.cpp
+  unit/engine_explain_test.cpp
+  unit/engine_meta_test.cpp
+  unit/engine_no_cache_test.cpp
+  unit/engine_test.cpp
   unit/error_test.cpp
   unit/executor_eval_test.cpp
   unit/executor_operator_test.cpp
@@ -55,7 +62,7 @@ add_executable(lusql_tests
   unit/value_test.cpp
 )
 target_include_directories(lusql_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(lusql_tests PRIVATE lusql::core lusql::warnings GTest::gtest_main)
+target_link_libraries(lusql_tests PRIVATE lusql::cli lusql::core lusql::warnings GTest::gtest_main)
 
 include(GoogleTest)
 gtest_discover_tests(lusql_tests)
@@ -66,6 +73,9 @@ set(LUSQL_GOLDEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/golden)
 add_dependencies(lusql_tests lusql)  # ctest zahtijeva izgradjenu lusql binarku
 add_test(NAME golden
   COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR})
+# Faza 10 (10.6): izlazni kodovi binarke (0 / 1 / 2) i --db.
+add_test(NAME cli_exit_codes
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli_exit_codes.sh $<TARGET_FILE:lusql>)
 add_custom_target(golden
   COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR}
   DEPENDS lusql USES_TERMINAL)
@@ -161,3 +171,50 @@ add_test(NAME planner_deps_selftest
           -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
 set_tests_properties(planner_deps_selftest PROPERTIES
   PASS_REGULAR_EXPRESSION "planner krši ovisnosti: 3 nedopuštenih includea")
+
+# Faza 10: engine je jedino mjesto koje povezuje pipeline (parser, binder, planer, executor, DDL)
+# i storage sučelje. Zabranjeno ostaje: index/, unutrašnjost executora (operator.h, operators.h,
+# scan.h, eval.h, build.h), planner/slot_layout.h, analyzer/scope.h, bound_printer.h,
+# sql/tokenizer.h, sql/token.h, cli/ i ui/. (Faza 11 svjesno dodaje storage/persistent_storage.h.)
+set(LUSQL_ENGINE_ALLOWED
+  "analyzer/binder.h|analyzer/bound.h|catalog/catalog.h|catalog/schema.h|storage/storage_engine.h|storage/in_memory_storage.h|planner/planner.h|planner/plan.h|planner/plan_printer.h|executor/select.h|executor/dml.h|sql/parser.h|sql/script.h|sql/ast.h")
+add_test(NAME engine_deps
+  COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/engine
+          -DMODULE=engine
+          "-DALLOWED=${LUSQL_ENGINE_ALLOWED}"
+          "-DALLOWED_PREFIXES=engine/|common/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+
+# Dokaz da engine_deps može pasti (tests/fixtures/deps/engine_bad/bad.h, 3 nedopuštena includea).
+# ALLOWED je isti kao u engine_deps (ista varijabla).
+add_test(NAME engine_deps_selftest
+  COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/deps/engine_bad
+          -DMODULE=engine
+          "-DALLOWED=${LUSQL_ENGINE_ALLOWED}"
+          "-DALLOWED_PREFIXES=engine/|common/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+set_tests_properties(engine_deps_selftest PROPERTIES
+  PASS_REGULAR_EXPRESSION "engine krši ovisnosti: 3 nedopuštenih includea")
+
+# Javni API (include/lusql) smije uključivati samo lusql/ i std — nikad ništa iz src/.
+add_test(NAME public_api_deps
+  COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/include/lusql
+          -DMODULE=public_api
+          "-DALLOWED="
+          "-DALLOWED_PREFIXES=lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+
+add_test(NAME public_api_deps_selftest
+  COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/deps/public_api_bad
+          -DMODULE=public_api
+          "-DALLOWED="
+          "-DALLOWED_PREFIXES=lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+set_tests_properties(public_api_deps_selftest PROPERTIES
+  PASS_REGULAR_EXPRESSION "public_api krši ovisnosti: 3 nedopuštenih includea")
+
+# Kompilacijski dokaz samodostatnosti javnog headera: nema src/ u include pathu (lusql::core
+# izlaže samo include/), uključuje samo <lusql/engine.h>.
+add_executable(lusql_public_api_check public_api/check.cpp)
+target_link_libraries(lusql_public_api_check PRIVATE lusql::core lusql::warnings)
+add_test(NAME public_api_check COMMAND lusql_public_api_check)

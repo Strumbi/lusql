@@ -92,6 +92,23 @@ TEST_F(BinderDdl, DropTableIfExistsPresent) {
     EXPECT_TRUE(stmt->as<bound::BoundDropTable>().exists);
 }
 
+TEST_F(BinderDdl, DropTableIfExistsMissingHasInvalidId) {
+    auto stmt = bindSql(cat, "DROP TABLE IF EXISTS nope");
+    ASSERT_EQ(stmt->kind(), bound::BoundStmtKind::DropTable);
+    EXPECT_EQ(stmt->as<bound::BoundDropTable>().id, kInvalidTableId);
+}
+
+TEST_F(BinderDdl, DropTablePresentCarriesCatalogId) {
+    const TableId usersId = cat.getTable("users").id;
+    ASSERT_NE(usersId, kInvalidTableId);
+    for (const char* sql : {"DROP TABLE users", "DROP TABLE IF EXISTS users", "DROP TABLE USERS"}) {
+        auto stmt = bindSql(cat, sql);
+        ASSERT_EQ(stmt->kind(), bound::BoundStmtKind::DropTable) << sql;
+        EXPECT_EQ(stmt->as<bound::BoundDropTable>().id, usersId) << sql;
+    }
+    EXPECT_NE(bindSql(cat, "DROP TABLE cities")->as<bound::BoundDropTable>().id, usersId);
+}
+
 TEST_F(BinderDdl, DropTablePresentHasExistsTrue) {
     auto stmt = bindSql(cat, "DROP TABLE users");
     EXPECT_TRUE(stmt->as<bound::BoundDropTable>().exists);

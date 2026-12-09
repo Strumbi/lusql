@@ -92,6 +92,7 @@ add_library(lusql_core STATIC
   src/executor/select.cpp
   src/executor/dml.cpp
   src/engine/ddl.cpp
+  src/engine/engine.cpp
   src/planner/planner.cpp
   src/planner/plan_printer.cpp
 )
@@ -107,8 +108,19 @@ target_link_libraries(lusql_core
 # ---------------------------------------------------------------------------
 # lusql — CLI (REPL dolazi u fazi 10)
 # ---------------------------------------------------------------------------
+# Formatter i REPL su u zasebnoj biblioteci da ih testovi mogu linkati; lusql_core ostaje bez CLI-ja.
+add_library(lusql_cli STATIC
+  src/cli/format.cpp
+  src/cli/repl.cpp
+)
+add_library(lusql::cli ALIAS lusql_cli)
+target_include_directories(lusql_cli PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(lusql_cli
+  PUBLIC  lusql::core
+  PRIVATE lusql::warnings)
+
 add_executable(lusql src/cli/main.cpp)
-target_link_libraries(lusql PRIVATE lusql::core lusql::warnings)
+target_link_libraries(lusql PRIVATE lusql::cli lusql::core lusql::warnings)
 
 # ---------------------------------------------------------------------------
 # lusql_bench — benchmark indeksa (faza 13)

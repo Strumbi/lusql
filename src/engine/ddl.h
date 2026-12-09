@@ -28,6 +28,9 @@ bool isDdl(bound::BoundStmtKind k) noexcept;
 
 // Izvršava DDL naredbu. Za ne-DDL vrstu ili zastarjelu bound naredbu (DDL između bind i
 // execute: drugi id tablice, druga pozicija stupca) baca internal("engine: ...").
+// Provjeru id-a imaju DROP TABLE, ALTER ADD COLUMN i CREATE INDEX, pa zastarjeli DROP nakon
+// DROP + CREATE iste tablice ne briše novu tablicu ("changed between bind and execute").
+// Engine::execute ionako veže pri svakom pozivu i ne kešira planove; ovo je obrana u dubinu.
 // DROP TABLE IF EXISTS nad nepostojećom tablicom (exists = false) je no-op bez poziva storagea.
 void executeDdl(const bound::BoundStatement& s, Catalog& catalog, StorageEngine& storage);
 

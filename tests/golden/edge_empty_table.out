@@ -1,0 +1,18 @@
+OK
+id | name
+---+-----
+(0 rows)
+name
+----
+(0 rows)
+OK
+id | name
+---+-----
+(0 rows)
+OK
+t.id | s.v
+-----+----
+(0 rows)
+0 rows affected
+0 rows affected
+0 rows affected

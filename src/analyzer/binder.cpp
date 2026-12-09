@@ -280,9 +280,10 @@ bound::BoundStmtPtr Binder::bindDropTable(const ast::DropTable& d) const {
         if (!d.ifExists) {
             throw errors::noSuchTable(d.table);
         }
-        return std::make_unique<bound::BoundDropTable>(d.table, false); // IF EXISTS: no-op
+        // IF EXISTS: no-op
+        return std::make_unique<bound::BoundDropTable>(d.table, kInvalidTableId, false);
     }
-    return std::make_unique<bound::BoundDropTable>(s->name, true);
+    return std::make_unique<bound::BoundDropTable>(s->name, s->id, true);
 }
 
 bound::BoundStmtPtr Binder::bindAlterAddColumn(const ast::AlterAddColumn& a) const {

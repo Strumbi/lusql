@@ -1,0 +1,54 @@
+OK
+4 rows affected
+OK
+OK
+1 row affected
+id | k | name
+---+---+-----
+(0 rows)
+id |  k | name
+---+----+-----
+ 1 | 10 | a
+ 3 | 30 | c
+ 4 | 20 | d
+(3 rows)
+id | k | name
+---+---+-----
+(0 rows)
+id |  k | name
+---+----+-----
+ 4 | 20 | d
+(1 row)
+id |  k | name
+---+----+-----
+ 1 | 10 | a
+ 3 | 30 | c
+ 4 | 20 | d
+(3 rows)
+1 row affected
+id | k | name
+---+---+-----
+(0 rows)
+id | k | name
+---+---+-----
+(0 rows)
+id |  k | name
+---+----+-----
+ 1 | 10 | a
+ 3 | 30 | c
+(2 rows)
+1 row affected
+id |  k | name
+---+----+-----
+ 2 | 20 | novi
+(1 row)
+id |  k | name
+---+----+-----
+ 2 | 20 | novi
+(1 row)
+id |  k | name
+---+----+-----
+ 1 | 10 | a
+ 3 | 30 | c
+ 2 | 20 | novi
+(3 rows)

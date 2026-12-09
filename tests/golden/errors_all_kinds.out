@@ -1,0 +1,24 @@
+OK
+OK
+1 row affected
+1 row affected
+error: parse error at line 8, column 1: unexpected identifier 'SELET'
+error: parse error at line 11, column 7: expected table name, found end of input
+error: no such table: x
+error: no such column: z
+error: ambiguous column: a
+error: table already exists: t
+error: duplicate column: a
+error: unknown type: FOO
+error: type mismatch: INTEGER > TEXT
+error: type mismatch: cannot assign TEXT to INTEGER column a
+error: wrong number of values: expected 2, got 1
+error: wrong number of values: expected 2, got 3
+error: unsupported at line 32, column 8: aggregate functions
+error: unsupported at line 33, column 17: GROUP BY
+error: unsupported at line 34, column 25: operator != (use <>)
+error: unsupported at line 35, column 6: DROP INDEX
+a | b
+--+--
+1 | x
+(1 row)

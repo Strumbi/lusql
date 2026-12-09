@@ -1,0 +1,54 @@
+OK
+9 rows affected
+  id | label
+-----+------
+1000 | k
+(1 row)
+label
+-----
+p128
+p255
+p256
+k
+big
+huge
+(6 rows)
+label
+-----
+k
+big
+huge
+(3 rows)
+label
+-----
+neg
+(1 row)
+label
+-----
+huge
+(1 row)
+OK
+label
+-----
+k
+(1 row)
+label
+-----
+huge
+(1 row)
+OK
+label
+-----
+p128
+p255
+p256
+k
+big
+huge
+(6 rows)
+label
+-----
+one
+m127
+neg
+(3 rows)

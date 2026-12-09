@@ -1,0 +1,46 @@
+OK
+3 rows affected
+id |    x | s
+---+------+-----
+ 1 | NULL | NULL
+ 2 | NULL | NULL
+ 3 | NULL | NULL
+(3 rows)
+id
+--
+(0 rows)
+id
+--
+(0 rows)
+id
+--
+(0 rows)
+id
+--
+(0 rows)
+id
+--
+ 1
+ 2
+ 3
+(3 rows)
+id
+--
+(0 rows)
+OK
+OK
+id
+--
+(0 rows)
+id
+--
+(0 rows)
+id
+--
+ 1
+ 2
+ 3
+(3 rows)
+s
+-
+(0 rows)

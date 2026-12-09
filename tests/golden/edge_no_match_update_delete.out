@@ -1,0 +1,25 @@
+OK
+3 rows affected
+0 rows affected
+0 rows affected
+0 rows affected
+0 rows affected
+id | v
+---+-----
+ 1 | a
+ 2 | b
+ 3 | NULL
+(3 rows)
+OK
+0 rows affected
+0 rows affected
+id | v
+---+--
+ 1 | a
+(1 row)
+id | v
+---+-----
+ 1 | a
+ 2 | b
+ 3 | NULL
+(3 rows)

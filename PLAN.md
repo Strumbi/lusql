@@ -227,14 +227,14 @@ lusql/
 
 ## Faza 10 — Engine fasada, REPL i script mode (§1, §10)
 
-- [ ] 1. `class Engine { Result execute(std::string_view sql); std::string explain(sql); Catalog& catalog(); }` — **jedina ulazna točka**; konstruira se s `StorageEngine` (in-memory ili persistent).
-- [ ] 2. `Result` = varijanta: `RowSet{columns, rows}`, `Affected{n}`, `Ok`, `Error{kind, message}`.
-- [ ] 3. Formatter: poravnata tekstualna tablica + `(N rows)`; `N rows affected`; `OK`; `error: <poruka>`. Deterministično.
-- [ ] 4. REPL: banner, prompt `lusql> ` / nastavak `   ...> `, višelinijski unos do `;`, meta-naredbe `.help`, `.tables`, `.schema <t>`, `.plan <sql>`, `.exit`. Nijedna greška ne ruši program (try/catch oko svakog poziva).
-- [ ] 5. Script mode: `lusql skripta.sql` izvršava sve naredbe, greške ispisuje i nastavlja.
-- [ ] 6. Argument `--db <dir>` odabire `PersistentStorage` (faza 11); bez njega `InMemoryStorage`.
-- [ ] 7. **Golden testovi:** `tests/golden/*.sql` + `*.out`; CMake/ctest pokreće `lusql` nad svakim `.sql` i uspoređuje izlaz (`diff`). Opcija `--update-golden` za regeneraciju.
-- [ ] 8. Fixture iz §14 kao `tests/golden/fixture.sql` sa svim upitima iz tablice.
+- [x] 1. `class Engine { Result execute(std::string_view sql); std::string explain(sql); Catalog& catalog(); }` — **jedina ulazna točka**; konstruira se s `StorageEngine` (in-memory ili persistent).
+- [x] 2. `Result` = varijanta: `RowSet{columns, rows}`, `Affected{n}`, `Ok`, `Error{kind, message}`.
+- [x] 3. Formatter: poravnata tekstualna tablica + `(N rows)`; `N rows affected`; `OK`; `error: <poruka>`. Deterministično.
+- [x] 4. REPL: banner, prompt `lusql> ` / nastavak `   ...> `, višelinijski unos do `;`, meta-naredbe `.help`, `.tables`, `.schema <t>`, `.plan <sql>`, `.exit`. Nijedna greška ne ruši program (try/catch oko svakog poziva).
+- [x] 5. Script mode: `lusql skripta.sql` izvršava sve naredbe, greške ispisuje i nastavlja.
+- [x] 6. Argument `--db <dir>` odabire `PersistentStorage` (faza 11); bez njega `InMemoryStorage`.
+- [x] 7. **Golden testovi:** `tests/golden/*.sql` + `*.out`; CMake/ctest pokreće `lusql` nad svakim `.sql` i uspoređuje izlaz (`diff`). Opcija `--update-golden` za regeneraciju.
+- [x] 8. Fixture iz §14 kao `tests/golden/fixture.sql` sa svim upitima iz tablice.
 
 **Gotovo kad:** svi upiti iz §14 daju točno navedene rezultate; svi rubni slučajevi iz §13 pokriveni golden testovima.
 
