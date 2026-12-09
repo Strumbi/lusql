@@ -62,6 +62,10 @@ Invarijante koje se lako prekrše:
 - Svaka faza ima svoju granu `faza-<N>-<opis>` (manje promjene: `chore/<opis>`). Korak u PLAN.md (`- [ ]` → `- [x]`) označava samo orkestrator, i to tek kad su testovi zeleni.
   Hook `.claude/hooks/plan_progress.py` tada traži commit (commit-agent, poruku odobrava korisnik). Kad je faza kompletna,
   orkestrator pita korisnika za push, a zatim slijede PR, merge, `git switch main`, `git pull` i `git branch -d`.
+- **Jedan Edit u `PLAN.md` = jedna kućica = jedan commit.** Orkestrator nikad ne označava više koraka odjednom, čak ni kad su
+  implementirani zajedno kao jedan komad posla. Podjela rada među agentima i granularnost commita su dvije različite stvari:
+  implementacija smije pokriti više koraka, ali se onda označava i commita korak po korak. Inače `git bisect` i revert jednog
+  koraka prestaju biti mogući. Pravilo vrijedi bez iznimke. (Uvedeno nakon faze 10, gdje je 8 koraka završilo u 2 commita.)
 - Commit poruke su Conventional Commits na hrvatskom (`feat(parser): …`) i završavaju doslovnim retkom
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Stageaj s `git add . ':!.DS_Store'`, jer je `.DS_Store` praćen od
   initial commita.

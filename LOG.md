@@ -1671,3 +1671,11 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
   - `.claude/` nije ničije područje u `areas.json`, pa runovi na samim eval alatima dobivaju status „nepoznat agent" umjesto provjere područja. Poznato i bezopasno ograničenje.
   - Memorije agenata i dalje su prazne (0 lekcija kod svih sedam).
   - `docs/AGENTI.md` ažuriran u istom koraku: shema `v7` (bila navedena `v2`), gate statusi, provjera stanja `clang-format`, `guard_agent_memory.py`, ograničenja.
+
+## 2026-12-09 — Pravilo: jedan korak, jedan commit (nije korak plana)
+- **Povod:** faza 10 ima 8 koraka (10.1–10.8), a završila je u 2 commita: `f160cfa` (10.1 i 10.2) i `6eee6a1` (10.3–10.8, 32 datoteke odjednom).
+- **Uzrok:** hook `plan_progress.py` radio je ispravno (`HOOK [korak gotov]` oba puta, `HOOK [faza gotova]` na kraju). Problem je u korištenju: rad je organiziran u komade (Engine + Result; CLI + golden) i više je kućica označeno jednim Editom, pa je hook tražio jedan commit za grupu. Postojeće pravilo nije određivalo koliko koraka smije biti u jednom Editu.
+- **Odluka:** u `CLAUDE.md`, odjeljak „Radni tok", dodana natuknica „Jedan Edit u `PLAN.md` = jedna kućica = jedan commit", uz natuknicu o označavanju koraka.
+- **Dvije odluke korisnika:** (1) pravilo vrijedi **bez iznimke**, bez izuzeća za „trivijalne" ili dokumentacijske korake; blaža varijanta odbijena jer ostavlja prostor za točno ono što se dogodilo u fazi 10. (2) **Bez mehaničke provjere:** dopuna hooka koja bi upozorila na dvije ili više kućica u jednom Editu razmotrena je i odbijena; ostaje zapisano pravilo.
+- **Posljedica:** `6eee6a1` nosi šest koraka, pa `git bisect` i revert pojedinog koraka nisu mogući bez ručnog razdvajanja.
+- Testovi: nema (samo dokumentacija).
