@@ -13,9 +13,18 @@
 //   trenutnim Catalogom. Engine između poziva čuva samo Catalog i storage, nikad AST, bound
 //   naredbu ni plan (PLAN 8.6), pa DDL ne može ostaviti zastarjeli plan.
 // - Sve semantičke greške nastaju prije nego executor dotakne ijedan red.
-// - Nakon greške Engine radi dalje; DDL je atomaran, INSERT/UPDATE se kompenziraju, a DELETE koji
-//   pukne u fazi primjene je dokumentirano ograničenje do journala u fazi 11.
-// - DDL commit točka je atomaran zapis cataloga (faza 11); do tada ga rollback naredbe poništava.
+// - Nakon greške Engine radi dalje. Svaka naredba koja prođe bind završava uspješnim
+//   commitStatement() storagea ili pozivom rollbackStatement() (i kad sam commit pukne).
+// - Trajna pohrana (PersistentStorage): neuspjela naredba ne mijenja nijedan redak ni shemu;
+//   rollback journal vraća originalne stranice, a indeksi se grade ponovno skeniranjem. Ako
+//   rollback sam ne uspije, storage odbija daljnji rad dok se baza ponovno ne otvori.
+// - InMemoryStorage: begin/commit/rollback su no-op. DDL je ipak atomaran (Catalog se mijenja
+//   tek nakon uspjele izmjene storagea, koja ima jaku garanciju). INSERT/UPDATE koji puknu u
+//   fazi primjene kompenziraju se u executoru (INSERT ostavlja tombstoneove potrošenih RID-ova).
+//   DELETE koji pukne u fazi primjene ostavlja već obrisane retke obrisanima; to ograničenje
+//   postoji samo u memoriji.
+// - DDL commit točka je atomaran zapis cataloga (persistCatalog). Dok on ne uspije,
+//   rollbackStatement poništava DDL izmjenu storagea; nakon njega je DDL potvrđen.
 // - Nije thread-safe.
 
 #include <cstddef>
@@ -98,10 +107,12 @@ class Engine {
   public:
     // Prazna baza u memoriji (InMemoryStorage).
     static Engine inMemory();
-    // Faza 11: ovdje dolazi tvornica trajne baze, npr. `static Engine persistent(dir)`.
+    // Tvornica trajne baze (npr. `static Engine persistent(dir)`) još ne postoji; PersistentStorage
+    // se zasad predaje konstruktoru ispod.
 
-    // Preuzima storage (za testove i fazu 11). Preduvjet: storage je prazan (Catalog počinje
-    // prazan). storage != nullptr, inače errors::internal. Pozivatelj mora imati potpun tip.
+    // Preuzima storage (InMemoryStorage, PersistentStorage, testni dvojnici). Preduvjet: storage
+    // je prazan (Catalog počinje prazan). storage != nullptr, inače errors::internal. Pozivatelj
+    // mora imati potpun tip.
     explicit Engine(std::unique_ptr<StorageEngine> storage);
 
     ~Engine();

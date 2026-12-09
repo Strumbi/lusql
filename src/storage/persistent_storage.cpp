@@ -11,6 +11,7 @@
 #include "storage/table_heap.h"
 
 #include <algorithm>
+#include <cassert>
 #include <string>
 
 namespace lusql {
@@ -80,6 +81,9 @@ class PersistentStorage::Iterator final : public RowIterator {
 
 PersistentStorage::PersistentStorage(std::filesystem::path dir, std::size_t poolCapacity)
     : dir_(std::move(dir)), pager_(dir_), journal_(dir_), pool_(*this, poolCapacity) {}
+
+// Namjerno bez flusha: vidi komentar u zaglavlju (trajnost ne ovisi o destruktorima).
+PersistentStorage::~PersistentStorage() = default;
 
 // ---- PageIO: jedini put do .tbl datoteka ----
 
@@ -205,6 +209,8 @@ void PersistentStorage::commitStatement() {
         }
         journal_.discard();
         clearStatementState();
+        // Invarijanta write-through: naredba bez dirnutih tablica ne ostavlja prljave stranice.
+        assert(pool_.stats().dirty == 0);
         return;
     }
 
@@ -240,6 +246,8 @@ void PersistentStorage::commitStatement() {
     journal_.discard(); // COMMIT TOČKA
     fault::crashPoint("after_commit");
     clearStatementState();
+    // Invarijanta write-through: nakon naredbe nema prljavih stranica (flush ih je zapisao).
+    assert(pool_.stats().dirty == 0);
 }
 
 void PersistentStorage::rollbackStatement() noexcept {

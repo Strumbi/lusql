@@ -62,6 +62,12 @@ class PersistentStorage final : public StorageEngine, private PageIO, private Pa
     // već prijavljen id ili praznu listu tipova. Indekse gradi pozivatelj kroz createIndex.
     void attachTable(TableId id, std::vector<Type> columnTypes);
 
+    // Destruktor NE flusha stranice (korak 11c.4): nakon svake naredbe nema prljavih stranica
+    // (write-through u commitStatement), pa nema što flushati. Trajnost ne smije ovisiti o
+    // destruktorima, jer se pri kill -9 ne izvršavaju; inače bi testovi s urednim gašenjem bili
+    // zeleni, a prava baza bi gubila podatke. Samo zatvara resurse (članovi se sami zatvaraju).
+    ~PersistentStorage() override;
+
     // Nakon neuspjelog rollbacka.
     bool poisoned() const noexcept { return poisoned_; }
 

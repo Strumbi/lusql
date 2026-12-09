@@ -13,11 +13,13 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <regex>
@@ -1316,6 +1318,188 @@ TEST_F(PersistentStorageTest, RollbackOfAddColumnAndIndexWithoutRowChanges) {
     expectAllIndexesMatch(*s);
     EXPECT_THROW(s->insert(kT, Row{makeInt(1), makeText("x"), makeInt(1), makeText("y")}),
                  LusqlError);
+}
+
+// =====================================================================================
+// Korak 11c.4: write-through na kraju naredbe. Invarijantu "dirty == 0 nakon commita" brani
+// assert u commitStatement, koji u Releaseu ne postoji, pa je ovdje brani eksplicitan test.
+// =====================================================================================
+
+std::vector<std::uint8_t> readFileBytes(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in),
+                                     std::istreambuf_iterator<char>());
+}
+
+TEST_F(PersistentStorageTest, NoDirtyPagesAfterEveryStatementOfMixedSequence) {
+    auto s = open(8);
+    auto dirty = [&] { return s->poolStats()->dirty; };
+    stmt(*s, [&] { s->createTable(kT, kTypes); });
+    EXPECT_EQ(dirty(), 0u) << "CREATE TABLE";
+    stmt(*s, [&] { drain(*s, kT); });
+    EXPECT_EQ(dirty(), 0u) << "scan prazne tablice";
+    for (int i = 0; i < 40; ++i) {
+        stmt(*s, [&] { s->insert(kT, mkRow(i, 200)); });
+        EXPECT_EQ(dirty(), 0u) << "INSERT " << i;
+    }
+    stmt(*s, [&] { s->createIndex(kT, "ix_id", 0, IndexKind::Hash); });
+    EXPECT_EQ(dirty(), 0u) << "CREATE INDEX";
+    const auto rows = drain(*s, kT);
+    stmt(*s, [&] { s->update(kT, rows[3].first, mkRow(3, 3000)); }); // forward pointer
+    EXPECT_EQ(dirty(), 0u) << "UPDATE";
+    stmt(*s, [&] { s->remove(kT, rows[10].first); });
+    EXPECT_EQ(dirty(), 0u) << "DELETE";
+    stmt(*s, [&] { s->addColumn(kT, Type::Text); });
+    EXPECT_EQ(dirty(), 0u) << "ADD COLUMN";
+    stmt(*s, [&] { s->dropIndex(kT, "ix_id"); });
+    EXPECT_EQ(dirty(), 0u) << "DROP INDEX";
+    stmt(*s, [&] { drain(*s, kT); });
+    EXPECT_EQ(dirty(), 0u) << "scan";
+    stmt(*s, [&] { s->dropTable(kT); });
+    EXPECT_EQ(dirty(), 0u) << "DROP TABLE";
+    EXPECT_FALSE(fs::exists(tbl()));
+}
+
+TEST_F(PersistentStorageTest, DdlOnlyStatementWithNoTouchedTablesLeavesNoDirtyPages) {
+    auto s = open(8);
+    stmt(*s, [&] { s->createTable(kT, kTypes); });
+    stmt(*s, [&] { s->createTable(2, {Type::Integer}); });
+    EXPECT_EQ(s->poolStats()->dirty, 0u);
+    stmt(*s, [&] { s->createIndex(kT, "ix", 0, IndexKind::BTree); });
+    EXPECT_EQ(s->poolStats()->dirty, 0u);
+    stmt(*s, [&] { s->addColumn(2, Type::Text); });
+    EXPECT_EQ(s->poolStats()->dirty, 0u);
+}
+
+TEST_F(PersistentStorageTest, NoDirtyPagesAfterStatementMuchLargerThanTinyPool) {
+    constexpr std::size_t kCap = 8;
+    auto s = open(kCap);
+    s->createTable(kT, kTypes);
+    s->beginStatement();
+    for (int i = 0; i < 600; ++i)
+        s->insert(kT, mkRow(i, 1500)); // ~600 stranica prema 8 frameova
+    // Usred naredbe pool smije imati prljave stranice, ali nikad iznad kapaciteta.
+    EXPECT_LE(s->poolStats()->dirty, kCap);
+    s->commitStatement();
+    EXPECT_EQ(s->poolStats()->dirty, 0u);
+    EXPECT_GT(s->poolStats()->evictions, 0u) << "pool je morao izbacivati stranice";
+    EXPECT_GE(fs::file_size(tbl()) / page::kPageSize, 10 * kCap);
+    EXPECT_LE(s->poolStats()->maxResident, kCap);
+
+    // Teška izmjena (brisanja, relokacije, novi retci) također završava čisto.
+    s->beginStatement();
+    mutateHeavily(*s);
+    s->commitStatement();
+    EXPECT_EQ(s->poolStats()->dirty, 0u);
+    EXPECT_LE(s->poolStats()->maxResident, kCap);
+}
+
+TEST_F(PersistentStorageTest, NoDirtyPagesAfterRollbackSmallAndLargerThanPool) {
+    constexpr std::size_t kCap = 8;
+    auto s = populated(50, kCap, true, 300);
+    s->beginStatement();
+    s->insert(kT, mkRow(9000));
+    s->rollbackStatement();
+    EXPECT_EQ(s->poolStats()->dirty, 0u) << "mali rollback";
+
+    s->beginStatement();
+    for (int i = 0; i < 500; ++i)
+        s->insert(kT, mkRow(20000 + i, 1500));
+    s->rollbackStatement();
+    EXPECT_FALSE(s->poisoned());
+    EXPECT_EQ(s->poolStats()->dirty, 0u) << "veliki rollback";
+
+    s->beginStatement();
+    s->dropTable(kT);
+    s->rollbackStatement();
+    EXPECT_EQ(s->poolStats()->dirty, 0u) << "rollback DROP-a";
+    EXPECT_EQ(drain(*s, kT).size(), 50u);
+}
+
+TEST_F(PersistentStorageTest, CommittedDataIsOnDiskWhileStorageIsStillAlive) {
+    auto s = open(8);
+    s->createTable(kT, kTypes);
+    constexpr int kRows = 120;
+    stmt(*s, [&] {
+        for (int i = 0; i < kRows; ++i)
+            s->insert(kT, mkRow(i, 300));
+    });
+    // Destruktor NIJE pozvan: sve mora već biti u datoteci.
+    ASSERT_FALSE(fs::exists(jpath()));
+    const auto bytes = readFileBytes(tbl());
+    ASSERT_GT(bytes.size(), page::kPageSize);
+    ASSERT_EQ(bytes.size() % page::kPageSize, 0u);
+
+    // Neovisni Pager nad istim direktorijem (prvi storage i dalje živ).
+    Pager other(dir_);
+    const std::uint32_t pages = other.pageCount(kT);
+    EXPECT_EQ(static_cast<std::size_t>(pages) * page::kPageSize, bytes.size());
+    page::PageBuffer meta;
+    other.read(kT, 0, meta);
+    EXPECT_TRUE(page::metaValid(meta, kT));
+    EXPECT_EQ(page::metaLiveRows(meta), static_cast<std::uint64_t>(kRows));
+    // Sirovi sadržaj: svaki redak je doslovno u datoteci.
+    const std::string raw(bytes.begin(), bytes.end());
+    for (int i : {0, 57, kRows - 1})
+        EXPECT_NE(raw.find("n" + std::to_string(i) + std::string(300, 'x')), std::string::npos)
+            << i;
+
+    // Update i delete također su odmah na disku.
+    const auto rows = drain(*s, kT);
+    stmt(*s, [&] {
+        s->update(kT, rows[5].first, mkRow(5, 7)); // kraći red, ista stranica
+        s->remove(kT, rows[6].first);
+    });
+    const auto bytes2 = readFileBytes(tbl());
+    const std::string raw2(bytes2.begin(), bytes2.end());
+    EXPECT_NE(raw2, raw);
+    Pager other2(dir_);
+    page::PageBuffer meta2;
+    other2.read(kT, 0, meta2);
+    EXPECT_EQ(page::metaLiveRows(meta2), static_cast<std::uint64_t>(kRows - 1));
+}
+
+TEST_F(PersistentStorageTest, SecondStorageOverSameDirectorySeesCommittedRowsWhileFirstIsAlive) {
+    auto s = open(8);
+    s->createTable(kT, kTypes);
+    stmt(*s, [&] {
+        for (int i = 0; i < 60; ++i)
+            s->insert(kT, mkRow(i, 200));
+    });
+    const auto expected = drain(*s, kT);
+    // Prvi storage nije uništen; drugi ga ne smije trebati.
+    auto second = reopen(8);
+    EXPECT_TRUE(drain(*second, kT) == expected);
+    EXPECT_EQ(second->rowCount(kT), 60u);
+}
+
+TEST_F(PersistentStorageTest, DestructorWritesNothingToTableFilesOrJournal) {
+    auto s = open(8);
+    s->createTable(kT, kTypes);
+    stmt(*s, [&] {
+        for (int i = 0; i < 80; ++i)
+            s->insert(kT, mkRow(i, 250));
+    });
+    const auto rows = drain(*s, kT);
+    stmt(*s, [&] { s->remove(kT, rows[4].first); });
+    ASSERT_EQ(s->poolStats()->dirty, 0u);
+    const auto before = readFileBytes(tbl());
+    const auto mtime = fs::last_write_time(tbl());
+    std::vector<std::string> names;
+    for (const auto& e : fs::directory_iterator(dir_))
+        names.push_back(e.path().filename().string());
+    std::sort(names.begin(), names.end());
+
+    s.reset(); // destruktor
+
+    EXPECT_TRUE(readFileBytes(tbl()) == before);
+    EXPECT_EQ(fs::last_write_time(tbl()), mtime);
+    std::vector<std::string> after;
+    for (const auto& e : fs::directory_iterator(dir_))
+        after.push_back(e.path().filename().string());
+    std::sort(after.begin(), after.end());
+    EXPECT_EQ(after, names);
+    EXPECT_FALSE(fs::exists(jpath()));
 }
 
 } // namespace
