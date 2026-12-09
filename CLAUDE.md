@@ -68,6 +68,8 @@ Invarijante koje se lako prekrše:
 - Push na `main`, `--force` i brisanje remote grane zabranjeni su u `.claude/settings.json`.
 - **Merge konflikt u `LOG.md` razrješava `docs-agent`**, kojem to područje pripada; `commit-agent` samo
   dovrši merge commit. Pravilo „commit-agent ne mijenja datoteke" nema izuzetaka.
+- Mehaničke ctestove ovisnosti (`*_deps`, `*_deps_selftest`) i njihove fixture pod `tests/fixtures/deps/` uvijek
+  postavlja **test-agent**, nikad implementacijski agent — `tests/` je njegovo područje i nalog drukčije obara gate `područje`.
 - Git hook `.githooks/commit-msg` odbija poruku bez doslovnog `Co-Authored-By` retka. Aktivira se
   jednom po klonu: `git config core.hooksPath .githooks`.
 - Hookovi: nakon Edit/Write `.cpp` ili `.h` datoteke automatski se pokreće `clang-format -i` (stil je u `.clang-format`).

@@ -23,6 +23,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -48,6 +49,12 @@ DOCS_SHELL_OK = {"LOG.md"}
 DOCS_BAD_CMD_RE = re.compile(r"(?<![0-9<>&])>(?!>)\s*(['\"]?)LOG\.md\b"  # prepisivanje dnevnika
                              r"|\bsed\b[^|;&\n]*?\s-i\b"
                              r"|\btee\b")
+
+# Svjež build direktorij (`build/verify`, `build/main-check`) propisan je u CLAUDE.md
+# ("ostali build direktoriji idu pod build/"), gitignoriran je i nikad ne ulazi u commit,
+# pa pisanje ondje NIJE izlazak iz područja. Vrijedi samo za `build/` — src/, tests/,
+# include/ i sve ostalo praćeno u gitu ostaje pod gateom.
+BUILD_DIR_RE = re.compile(r"^build(?:/|$)")
 
 
 def ucitaj(project, grana=None, agent=None, od=None):
@@ -109,7 +116,11 @@ def spoji(zapisi):
             run["prompt_head"] = r.get("prompt_head")
         elif ev == "agent_stop":
             run["t_stop"] = r.get("ts")
-            for k in ("verdict", "msg_head", "tests_run", "test_counts", "build_ok",
+            # `test_filtered` MORA biti u ovom popisu: bez njega je polje koje hook uredno
+            # bilježi (v6+) ostajalo None, pa je gate "testovi zeleni" brojeve filtriranog
+            # pokretanja uzimao kao da je puni suite (izmjereno na runu ac5f893b7175cf677).
+            for k in ("verdict", "msg_head", "tests_run", "test_counts", "test_filtered",
+                      "build_ok",
                       "permission_denied", "tokens_in", "tokens_out", "files_touched",
                       "files_written", "files_read", "files_shell_written", "files_mtime",
                       "shell_cd_unresolved", "bash_cmds", "tools"):
@@ -139,9 +150,32 @@ _SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[;|&\n]")
 # Ljuskine naredbe bez učinka na stablo (`echo ANCESTOR_YES` kao marker rezultata je
 # čest u git provjerama i ne čini ih manje git provjerama).
 _BEZOPASNE_RE = re.compile(r"^(echo|true|false|:)(\s|$)")
+# Čisti filtri koji čitaju sa stdina. `_SEGMENT_SPLIT_RE` reže i po `|`, pa je
+# `git log -1 --pretty=%B | tail -n 1` davao segment `tail -n 1`, koji nije git i
+# obarao je izuzeće.
+#
+# Na popisu su SAMO naredbe koje nemaju nijedan način zapisati u datoteku osim
+# preusmjeravanjem (koje hvata `_SEGMENT_PISE_RE`). Namjerno NISU na popisu:
+#   sed  — `-i`, `-ni`, `-Ei`, `-i.bak`, pa i `w datoteka` unutar skripte;
+#   awk  — `print > "f"`, `-i inplace`, `system(…)`;
+#   sort — `-o f`, `-ofile`, `-ro file`;
+#   uniq — drugi pozicijski argument JE izlazna datoteka (`uniq - out.txt`).
+# Pokušaj da se te četiri dopuste uz "pametniji" regex za zabranjene oblike je utrka
+# koja se gubi (spojene zastavice, dugi oblici, GNU/BSD razlike), a jedan propušten
+# oblik znači gate koji tiho propušta pisanje. Cijena izbacivanja je nikakva: lažni
+# padovi zbog kojih je popis uveden bili su `git -C`, `git grep` i `| tail -n 1`.
+_FILTAR_RE = re.compile(r"^(cat|head|tail|wc|cut|tr|grep)(\s|$)")
+# Segment koji piše u datoteku, bez obzira na naredbu ispred njega: preusmjeravanje
+# (`git log > out.txt`, `2> f`), `tee`, `sed -i`, `sort -o`, `awk -i inplace` i
+# `awk` sa `system(` (proizvoljna naredba). Provjerava se PRIJE svega ostalog.
+_SEGMENT_PISE_RE = re.compile(
+    r">|\btee\b"
+    r"|\bsed\b[^\n]*?\s(?:-i\S*|--in-place)\b"
+    r"|\bsort\b[^\n]*?\s-o\b"
+    r"|\bawk\b[^\n]*?(?:\s-i\b|\bsystem\s*\()")
 # SAMO git/gh podnaredbe koje čitaju. `git checkout`, `stash`, `apply`, `commit`,
 # `reset`, `clean` i `gh pr merge` mijenjaju stanje i ne smiju proći kao "provjera".
-_GIT_READ = {"status", "log", "diff", "show", "rev-parse", "ls-files", "cat-file",
+_GIT_READ = {"status", "log", "diff", "show", "rev-parse", "ls-files", "grep", "cat-file",
              "check-ignore", "merge-base", "describe", "shortlog", "blame", "rev-list",
              "name-rev", "symbolic-ref", "ls-remote", "ls-tree", "var", "count-objects"}
 _GH_READ = {"view", "list", "checks", "diff", "status"}
@@ -152,23 +186,54 @@ _BRANCH_READ_FLAGS = {"--show-current", "-a", "--all", "-r", "--remotes", "-l", 
                       "-v", "-vv", "--verbose", "--merged", "--no-merged"}
 # `git log --output=f` i `git diff --output=f` pišu u datoteku bez preusmjeravanja.
 _OUTPUT_RE = re.compile(r"(^|\s)--output(\s|=)")
+# Globalne git opcije stoje PRIJE podnaredbe. Bez njihova preskakanja podnaredba ispadne
+# vrijednost opcije: `git -C "<repo>" show --stat HEAD` davao je putanju umjesto `show`
+# (a `dio.split()` ju je uz to razbijao, jer putanja projekta sadrži razmake).
+_GIT_GLOBAL_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
+_GIT_GLOBAL_FLAG = {"--no-pager", "-p", "--paginate", "--bare", "--no-replace-objects",
+                    "--literal-pathspecs", "--no-optional-locks"}
+
+
+def _git_podnaredba(t):
+    """(podnaredba, argumenti iza nje) nakon preskakanja globalnih git opcija.
+
+    Nepoznata zastavica prije podnaredbe vraća (None, []) — ne zna se troši li argument,
+    pa se izuzeće radije ne prizna."""
+    i = 1
+    while i < len(t):
+        a = t[i]
+        if a in _GIT_GLOBAL_ARG:
+            i += 2
+            continue
+        if a in _GIT_GLOBAL_FLAG or any(a.startswith(p + "=") for p in _GIT_GLOBAL_ARG):
+            i += 1
+            continue
+        if a.startswith("-"):
+            return None, []
+        return a, t[i + 1:]
+    return None, []
 
 
 def _git_cita(dio):
     """Je li segment git/gh naredba koja samo čita."""
-    t = dio.split()
+    try:
+        t = shlex.split(dio)
+    except ValueError:
+        return False  # neispravan navodnik — konzervativno, bez izuzeća
     if not t:
         return False
-    if _OUTPUT_RE.search(dio):
+    # `git log > out.txt` je pisanje, ne provjera. `samo_git_provjera` to već odbija na
+    # razini segmenta; ovdje stoji da funkcija bude točna i kad se zove sama.
+    if _OUTPUT_RE.search(dio) or _SEGMENT_PISE_RE.search(dio):
         return False
     if t[0] == "git":
-        pod = next((a for a in t[1:] if not a.startswith("-")), None)
+        pod, ost = _git_podnaredba(t)
         if pod == "branch":
             # Samo zastavice iz allowliste; nijedan pozicijski argument (= stvaranje grane).
-            return all(a in _BRANCH_READ_FLAGS for a in t[2:])
+            return all(a in _BRANCH_READ_FLAGS for a in ost)
         if pod == "symbolic-ref":
             # Dva argumenta znače postavljanje (`symbolic-ref HEAD refs/heads/x`).
-            return len([a for a in t[2:] if not a.startswith("-")]) <= 1
+            return len([a for a in ost if not a.startswith("-")]) <= 1
         return pod in _GIT_READ
     if t[0] == "gh":
         return any(a in _GH_READ for a in t[1:])
@@ -203,7 +268,10 @@ def samo_git_provjera(run):
             dio = dio.strip()
             if not dio or dio.startswith("cd ") or dio == "cd":
                 continue
-            if not (_BEZOPASNE_RE.match(dio) or _git_cita(dio)):
+            # Pisanje u datoteku obara izuzeće prije nego što se uopće gleda naredba.
+            if _SEGMENT_PISE_RE.search(dio):
+                return False
+            if not (_BEZOPASNE_RE.match(dio) or _FILTAR_RE.match(dio) or _git_cita(dio)):
                 return False
     return True
 
@@ -225,7 +293,9 @@ def gateovi(run, podrucja, project):
         g.append(("područje", None,
                   "zapis v1: čitanje i pisanje nisu razdvojeni — područje se ne ocjenjuje"))
     else:
-        van = [f for f in dat if not any(f == a or f.startswith(a) for a in dopusteno)]
+        van = [f for f in dat
+               if not BUILD_DIR_RE.match(f)
+               and not any(f == a or f.startswith(a) for a in dopusteno)]
         if van:
             g.append(("područje", False, "piše izvan područja: " + ", ".join(van[:5])))
         elif run.get("shell_cd_unresolved"):

@@ -115,13 +115,22 @@ CD_RE = re.compile(r"(?:^|[;&|]\s*|\n\s*)cd\s+(?:(['\"])(.+?)\1|(\S+))")
 # njih mora i dalje brojati — inače bi `bash -c "echo x > src/a.cpp"` bio slijepa točka.
 SHELL_C_RE = re.compile(r"\b(?:sh|bash|zsh|dash|ksh)\s+(?:-\S+\s+)*-c\b")
 
+# Ime datoteke nikad ne sadrži `<` ni `>`, pa se oni izbacuju iz SVIH klasa znakova:
+# `sed -i.bak 's/…/…/' tests/unit/x.cpp 2>&1; ls` je inače davao metu `2>` (prvi mogući
+# završetak lijene skupine bio je `&` iz `2>&1`), pa je gate "područje" padao na datoteci
+# `2>` i promašivao stvarnu metu (izmjereno na runu a2791fa47989f8ba7).
+# Zato `sed -i` dopušta i preusmjeravanje kao završetak — inače bi meta ostala nezabilježena.
 BASH_WRITE_RES = (
     re.compile(r"(?<![0-9<>&])>>?\s*(?!&)(['\"]?)([^\s'\"|;&)<>]+)\1"),
-    re.compile(r"\btee\s+(?:-a\s+)?(['\"]?)([^\s'\"|;&]+)\1"),
-    re.compile(r"\bsed\b[^|;&\n]*?\s-i\b[^|;&\n]*?\s(['\"]?)([^\s'\"|;&]+)\1\s*(?:[|;&\n]|$)"),
-    re.compile(r"\b(?:cp|mv|install)\s+(?:-\S+\s+)*\S+\s+(['\"]?)([^\s'\"|;&]+)\1"),
-    re.compile(r"\b(?:rm|mkdir)\s+(?:-\S+\s+)*(['\"]?)([^\s'\"|;&]+)\1"),
+    re.compile(r"\btee\s+(?:-a\s+)?(['\"]?)([^\s'\"|;&<>]+)\1"),
+    re.compile(r"\bsed\b[^|;&\n]*?\s-i\b[^|;&\n]*?\s(['\"]?)([^\s'\"|;&<>]+)\1"
+               r"\s*(?:\d*[<>]|[|;&\n]|$)"),
+    re.compile(r"\b(?:cp|mv|install)\s+(?:-\S+\s+)*\S+\s+(['\"]?)([^\s'\"|;&<>]+)\1"),
+    re.compile(r"\b(?:rm|mkdir)\s+(?:-\S+\s+)*(['\"]?)([^\s'\"|;&<>]+)\1"),
 )
+# Tokeni preusmjeravanja (`2>`, `&>`, `>&`, `>`, `>>`) nisu imena datoteka. Sam operator
+# se nikad ne smije uzeti kao meta pisanja.
+REDIR_TOKEN_RE = re.compile(r"[<>]")
 
 # `touch` mijenja samo mtime, ne sadržaj. Dok je bio u BASH_WRITE_RES, test-agent koji je
 # `touch`-om iznudio ponovno prevođenje padao je na gateovima "područje" i "ne dira src/",
@@ -211,6 +220,10 @@ def bash_targets(cmd, regexes):
             # Odbaci što se ne može razriješiti ili očito nije putanja: neproširene varijable,
             # globovi, te ulomci koda pokupljeni iz tijela skripte (`>` unutar python stringa).
             if any(ch in p for ch in "$`*?#\\") or p in ("/", "."):
+                continue
+            # Tokeni preusmjeravanja (`2>`, `&>`, `>&`) nisu imena datoteka: sam operator
+            # se nikad ne smije zabilježiti kao meta pisanja. Zaštita i za buduće regexe.
+            if REDIR_TOKEN_RE.search(p):
                 continue
             # Uređaji nisu datoteke repoa: `2>/dev/null` je preusmjeravanje, ne pisanje.
             if p.startswith("/dev/"):
