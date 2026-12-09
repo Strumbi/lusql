@@ -74,6 +74,7 @@ add_library(lusql_core STATIC
   src/catalog/schema.cpp
   src/storage/in_memory_storage.cpp
   src/storage/db_dir.cpp
+  src/storage/fault.cpp
   src/storage/page_format.cpp
   src/storage/row_codec.cpp
   src/storage/table_heap.cpp

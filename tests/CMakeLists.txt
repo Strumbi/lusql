@@ -25,6 +25,7 @@ add_executable(lusql_tests
   unit/catalog_test.cpp
   unit/catalog_validation_test.cpp
   unit/compare_test.cpp
+  unit/db_dir_atomic_test.cpp
   unit/db_dir_test.cpp
   unit/ddl_test.cpp
   unit/dml_atomicity_test.cpp

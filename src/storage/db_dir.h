@@ -43,4 +43,23 @@ std::optional<std::vector<std::uint8_t>> readFile(const std::filesystem::path& p
 // fsync nad direktorijem (da stvaranje/preimenovanje datoteke preživi pad). Baca internal.
 void syncDir(const std::filesystem::path& dir);
 
+// Atomarna zamjena datoteke `dir/name` novim sadržajem (korak 11c.1). Redoslijed:
+//   write(tmp) -> fsync(tmp) -> close -> rename(tmp, name) -> fsync(dir).
+// fsync datoteke osigurava da su bajtovi na disku PRIJE rename-a (inače bi nakon pada novo ime
+// moglo pokazivati na prazan/djelomičan sadržaj); rename je atomaran na POSIX-u (čitatelj vidi
+// staru ili novu datoteku, nikad mješavinu); fsync direktorija čini sam rename trajnim.
+// Točke fault injectiona: failPoint("catalog_write") prije pisanja,
+// crashPoint("catalog_tmp_written") prije rename-a, crashPoint("catalog_renamed") nakon fsync-a
+// direktorija (točke vrijede samo kad je name == kCatalogFile). Baca internal pri I/O grešci.
+void replaceFileAtomic(const std::filesystem::path& dir, std::string_view name,
+                       const std::vector<std::uint8_t>& bytes);
+
+// tmp ime = name s nastavkom zamijenjenim sa ".tmp" (catalog.bin -> catalog.tmp, 1.tbl -> 1.tmp,
+// journal -> journal.tmp). Predvidivo je da se zaostali tmp nakon pada prepozna pri pokretanju.
+//
+// Briše svaki *.tmp u direktoriju (pad prije rename-a). Poziva se pri otvaranju baze, prije čitanja
+// catalogu: tmp nikad nije commit točka, pa je njegov sadržaj uvijek bezvrijedan. Nema ga = nema
+// greške.
+void removeStaleTmp(const std::filesystem::path& dir);
+
 } // namespace lusql::dbdir
