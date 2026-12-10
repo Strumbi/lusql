@@ -5,6 +5,9 @@
 #include "executor/operators.h"
 #include "executor/scan.h"
 #include "executor_test_util.h"
+#include "storage_factory.h"
+
+#include <tuple>
 
 using namespace lusql;
 using namespace lusql::testutil;
@@ -71,10 +74,15 @@ Row row2(Value a, Value b) {
     return Row{std::move(a), std::move(b)};
 }
 
-class JoinTest : public ::testing::Test {
-  protected:
+// Zajednički dio fixtura (korak 11c.6): storage odabrane vrste. TempDir je prvi član (uništava
+// se zadnji). Sama gtest klasa dolazi iz izvedenih klasa, jer JoinIndexIntegration ima drukčiji
+// parametar (vrsta storagea + vrsta indeksa).
+struct JoinHarness {
+    explicit JoinHarness(StorageKind kind)
+        : ownedStorage(makeStorage(kind, dir)), st(*ownedStorage) {}
+
     // A(k INTEGER, v TEXT), B(k INTEGER, w TEXT), C(k INTEGER, x TEXT)
-    void SetUp() override {
+    void createTables() {
         for (TableId t : {kA, kB, kC}) {
             st.createTable(t, {Type::Integer, Type::Text});
         }
@@ -106,15 +114,26 @@ class JoinTest : public ::testing::Test {
                                                 layout2(), std::move(ref));
     }
 
-    InMemoryStorage st;
+    TempDir dir;
+    std::unique_ptr<StorageEngine> ownedStorage;
+    StorageEngine& st;
     std::vector<bound::BoundExprPtr> owned;
 };
+
+class JoinTest : public ::testing::TestWithParam<StorageKind>, protected JoinHarness {
+  protected:
+    JoinTest() : JoinHarness(GetParam()) {}
+    void SetUp() override { createTables(); }
+};
+INSTANTIATE_TEST_SUITE_P(Storages, JoinTest,
+                         ::testing::Values(StorageKind::Memory, StorageKind::Persistent),
+                         StorageKindName{});
 
 } // namespace
 
 // --- Osnovno spajanje --------------------------------------------------------
 
-TEST_F(JoinTest, EqualityWithDuplicatesOnBothSidesGivesAllPairsInOuterThenInnerOrder) {
+TEST_P(JoinTest, EqualityWithDuplicatesOnBothSidesGivesAllPairsInOuterThenInnerOrder) {
     ins(kA, I(1), "a1");
     ins(kA, I(2), "a2");
     ins(kA, I(2), "a3");
@@ -131,7 +150,7 @@ TEST_F(JoinTest, EqualityWithDuplicatesOnBothSidesGivesAllPairsInOuterThenInnerO
     EXPECT_EQ(rows, expected);
 }
 
-TEST_F(JoinTest, NullKeyOnLeftRightOrBothNeverJoins) {
+TEST_P(JoinTest, NullKeyOnLeftRightOrBothNeverJoins) {
     ins(kA, N(), "a-null");
     ins(kA, I(1), "a1");
     ins(kA, N(), "a-null2");
@@ -144,14 +163,14 @@ TEST_F(JoinTest, NullKeyOnLeftRightOrBothNeverJoins) {
     EXPECT_EQ(rows[0][3], makeText("b1"));
 }
 
-TEST_F(JoinTest, OnlyNullKeysGiveNoRows) {
+TEST_P(JoinTest, OnlyNullKeysGiveNoRows) {
     ins(kA, N(), "a");
     ins(kB, N(), "b");
     auto j = join(scan(kA), scan(kB), {eqKeys()});
     EXPECT_TRUE(drain(*j).empty());
 }
 
-TEST_F(JoinTest, NotEqualOnNullKeyAlsoDropsPair) {
+TEST_P(JoinTest, NotEqualOnNullKeyAlsoDropsPair) {
     // NULL <> x je Unknown, pa se par odbacuje i za <>.
     ins(kA, N(), "a-null");
     ins(kA, I(1), "a1");
@@ -164,7 +183,7 @@ TEST_F(JoinTest, NotEqualOnNullKeyAlsoDropsPair) {
     EXPECT_EQ(rows[0][3], makeText("b2"));
 }
 
-TEST_F(JoinTest, EmptyLeftGivesNoRowsAndNeverOpensRight) {
+TEST_P(JoinTest, EmptyLeftGivesNoRowsAndNeverOpensRight) {
     auto right = std::make_unique<FakeOp>(std::vector<Row>{row2(I(1), makeText("x"))});
     FakeOp* rp = right.get();
     auto j = join(std::make_unique<FakeOp>(std::vector<Row>{}), std::move(right), {});
@@ -173,7 +192,7 @@ TEST_F(JoinTest, EmptyLeftGivesNoRowsAndNeverOpensRight) {
     EXPECT_EQ(rp->closes, 0);
 }
 
-TEST_F(JoinTest, EmptyRightGivesNoRowsAndRightIsOpenedAndClosedOncePerLeftRow) {
+TEST_P(JoinTest, EmptyRightGivesNoRowsAndRightIsOpenedAndClosedOncePerLeftRow) {
     std::vector<Row> left = {row2(I(1), makeText("a")), row2(I(2), makeText("b")),
                              row2(I(3), makeText("c"))};
     auto right = std::make_unique<FakeOp>(std::vector<Row>{});
@@ -184,7 +203,7 @@ TEST_F(JoinTest, EmptyRightGivesNoRowsAndRightIsOpenedAndClosedOncePerLeftRow) {
     EXPECT_EQ(rp->closes, 3);
 }
 
-TEST_F(JoinTest, RightReopenedOncePerLeftRowWithMatches) {
+TEST_P(JoinTest, RightReopenedOncePerLeftRowWithMatches) {
     std::vector<Row> left = {row2(I(1), makeText("a")), row2(I(1), makeText("b"))};
     std::vector<Row> rightRows = {row2(I(1), makeText("x")), row2(I(1), makeText("y"))};
     auto right = std::make_unique<FakeOp>(rightRows);
@@ -195,7 +214,7 @@ TEST_F(JoinTest, RightReopenedOncePerLeftRowWithMatches) {
     EXPECT_EQ(rp->closes, 2);
 }
 
-TEST_F(JoinTest, NoConjunctsGivesCartesianProduct) {
+TEST_P(JoinTest, NoConjunctsGivesCartesianProduct) {
     for (int i = 0; i < 3; ++i) {
         ins(kA, I(i), "a");
     }
@@ -213,7 +232,7 @@ TEST_F(JoinTest, NoConjunctsGivesCartesianProduct) {
     EXPECT_EQ(rows[4][2], I(0));
 }
 
-TEST_F(JoinTest, CartesianWithNullKeysStillKeepsThem) {
+TEST_P(JoinTest, CartesianWithNullKeysStillKeepsThem) {
     ins(kA, N(), "a");
     ins(kB, N(), "b");
     auto j = join(scan(kA), scan(kB), {});
@@ -223,7 +242,7 @@ TEST_F(JoinTest, CartesianWithNullKeysStillKeepsThem) {
     EXPECT_TRUE(isNull(rows[0][2]));
 }
 
-TEST_F(JoinTest, OutputIsExactConcatenationLeftThenRight) {
+TEST_P(JoinTest, OutputIsExactConcatenationLeftThenRight) {
     ins(kA, I(7), "left");
     ins(kB, I(7), "right");
     auto j = join(scan(kA), scan(kB), {eqKeys()});
@@ -233,7 +252,7 @@ TEST_F(JoinTest, OutputIsExactConcatenationLeftThenRight) {
     EXPECT_EQ(rows[0], expected);
 }
 
-TEST_F(JoinTest, ShortRowAfterAddColumnGivesNullInRightPart) {
+TEST_P(JoinTest, ShortRowAfterAddColumnGivesNullInRightPart) {
     ins(kA, I(1), "a");
     ins(kB, I(1), "b");
     st.addColumn(kB, Type::Text); // B je sada široka 3, stari redak je kratak
@@ -251,7 +270,7 @@ TEST_F(JoinTest, ShortRowAfterAddColumnGivesNullInRightPart) {
     EXPECT_EQ(rows[1][4], makeText("novi"));
 }
 
-TEST_F(JoinTest, ShortLeftRowAfterAddColumnUsesLeftWidthInLayout) {
+TEST_P(JoinTest, ShortLeftRowAfterAddColumnUsesLeftWidthInLayout) {
     ins(kA, I(1), "a");
     st.addColumn(kA, Type::Text);
     ins(kB, I(1), "b");
@@ -268,21 +287,21 @@ TEST_F(JoinTest, ShortLeftRowAfterAddColumnUsesLeftWidthInLayout) {
 
 // --- Unknown / False konjunkti -----------------------------------------------
 
-TEST_F(JoinTest, UnknownConjunctDropsPair) {
+TEST_P(JoinTest, UnknownConjunctDropsPair) {
     ins(kA, I(1), "a");
     ins(kB, I(1), "b");
     auto j = join(scan(kA), scan(kB), {own(cmp(CmpOp::Gt, col(0, 0), litNull()))});
     EXPECT_TRUE(drain(*j).empty());
 }
 
-TEST_F(JoinTest, FalseConjunctDropsPair) {
+TEST_P(JoinTest, FalseConjunctDropsPair) {
     ins(kA, I(1), "a");
     ins(kB, I(1), "b");
     auto j = join(scan(kA), scan(kB), {eqKeys(), own(triConst(Tri::False))});
     EXPECT_TRUE(drain(*j).empty());
 }
 
-TEST_F(JoinTest, TrueConjunctsAllMustHold) {
+TEST_P(JoinTest, TrueConjunctsAllMustHold) {
     ins(kA, I(1), "a");
     ins(kB, I(1), "b");
     auto both = join(scan(kA), scan(kB), {eqKeys(), own(triConst(Tri::True))});
@@ -291,7 +310,7 @@ TEST_F(JoinTest, TrueConjunctsAllMustHold) {
     EXPECT_TRUE(drain(*unk).empty());
 }
 
-TEST_F(JoinTest, LeftFilterBelowJoinPrunesLeftRows) {
+TEST_P(JoinTest, LeftFilterBelowJoinPrunesLeftRows) {
     ins(kA, I(1), "a1");
     ins(kA, I(2), "a2");
     ins(kB, I(1), "b1");
@@ -307,7 +326,7 @@ TEST_F(JoinTest, LeftFilterBelowJoinPrunesLeftRows) {
     EXPECT_EQ(rows[0][3], makeText("b2"));
 }
 
-TEST_F(JoinTest, DeletedRowInRightTableDoesNotAppear) {
+TEST_P(JoinTest, DeletedRowInRightTableDoesNotAppear) {
     ins(kA, I(1), "a");
     ins(kB, I(1), "b1");
     const RID mid = ins(kB, I(1), "b2");
@@ -320,7 +339,7 @@ TEST_F(JoinTest, DeletedRowInRightTableDoesNotAppear) {
     EXPECT_EQ(rows[1][3], makeText("b3"));
 }
 
-TEST_F(JoinTest, DeletedRowInLeftTableDoesNotAppear) {
+TEST_P(JoinTest, DeletedRowInLeftTableDoesNotAppear) {
     const RID dead = ins(kA, I(1), "a-dead");
     ins(kA, I(1), "a-live");
     ins(kB, I(1), "b");
@@ -333,7 +352,7 @@ TEST_F(JoinTest, DeletedRowInLeftTableDoesNotAppear) {
 
 // --- Ponovna otvorivost i ugovor ---------------------------------------------
 
-TEST_F(JoinTest, ReopenAfterFullDrainGivesIdenticalResult) {
+TEST_P(JoinTest, ReopenAfterFullDrainGivesIdenticalResult) {
     ins(kA, I(1), "a1");
     ins(kA, I(2), "a2");
     ins(kB, I(1), "b1");
@@ -346,7 +365,7 @@ TEST_F(JoinTest, ReopenAfterFullDrainGivesIdenticalResult) {
     EXPECT_EQ(drain(*j), first);
 }
 
-TEST_F(JoinTest, DoubleOpenWithoutCloseRestarts) {
+TEST_P(JoinTest, DoubleOpenWithoutCloseRestarts) {
     ins(kA, I(1), "a1");
     ins(kA, I(1), "a2");
     ins(kB, I(1), "b1");
@@ -365,7 +384,7 @@ TEST_F(JoinTest, DoubleOpenWithoutCloseRestarts) {
     EXPECT_EQ(rows, drain(*j));
 }
 
-TEST_F(JoinTest, CloseMidIterationThenOpenRestartsAndClosesRight) {
+TEST_P(JoinTest, CloseMidIterationThenOpenRestartsAndClosesRight) {
     std::vector<Row> left = {row2(I(1), makeText("a")), row2(I(1), makeText("b"))};
     std::vector<Row> rightRows = {row2(I(1), makeText("x")), row2(I(1), makeText("y"))};
     auto right = std::make_unique<FakeOp>(rightRows);
@@ -381,7 +400,7 @@ TEST_F(JoinTest, CloseMidIterationThenOpenRestartsAndClosesRight) {
     EXPECT_EQ(rp->opens, rp->closes);
 }
 
-TEST_F(JoinTest, NextBeforeOpenAndAfterCloseThrows) {
+TEST_P(JoinTest, NextBeforeOpenAndAfterCloseThrows) {
     ins(kA, I(1), "a");
     ins(kB, I(1), "b");
     auto j = join(scan(kA), scan(kB), {eqKeys()});
@@ -392,7 +411,7 @@ TEST_F(JoinTest, NextBeforeOpenAndAfterCloseThrows) {
     EXPECT_THROW(j->next(), InternalError);
 }
 
-TEST_F(JoinTest, CloseTwiceAndCloseWithoutOpenDoNotThrow) {
+TEST_P(JoinTest, CloseTwiceAndCloseWithoutOpenDoNotThrow) {
     auto j = join(scan(kA), scan(kB), {});
     EXPECT_NO_THROW(j->close());
     j->open();
@@ -400,7 +419,7 @@ TEST_F(JoinTest, CloseTwiceAndCloseWithoutOpenDoNotThrow) {
     EXPECT_NO_THROW(j->close());
 }
 
-TEST_F(JoinTest, StaysAtEndAfterExhaustion) {
+TEST_P(JoinTest, StaysAtEndAfterExhaustion) {
     ins(kA, I(1), "a");
     ins(kB, I(1), "b");
     auto j = join(scan(kA), scan(kB), {eqKeys()});
@@ -412,7 +431,7 @@ TEST_F(JoinTest, StaysAtEndAfterExhaustion) {
     j->close();
 }
 
-TEST_F(JoinTest, ConstructorRejectsNullChildrenAndNullConjunct) {
+TEST_P(JoinTest, ConstructorRejectsNullChildrenAndNullConjunct) {
     EXPECT_THROW(NestedLoopJoin(nullptr, scan(kB), {}, layout2(), nullptr), InternalError);
     EXPECT_THROW(NestedLoopJoin(scan(kA), nullptr, {}, layout2(), nullptr), InternalError);
     EXPECT_THROW(NestedLoopJoin(scan(kA), scan(kB), {nullptr}, layout2(), nullptr), InternalError);
@@ -422,7 +441,7 @@ TEST_F(JoinTest, ConstructorRejectsNullChildrenAndNullConjunct) {
 
 // --- OuterRowRef -------------------------------------------------------------
 
-TEST_F(JoinTest, OuterRefHoldsCurrentLeftRowAtEveryRightOpen) {
+TEST_P(JoinTest, OuterRefHoldsCurrentLeftRowAtEveryRightOpen) {
     const std::vector<Row> left = {row2(I(1), makeText("a")), row2(N(), makeText("b")),
                                    row2(I(3), makeText("c"))};
     auto ref = std::make_unique<OuterRowRef>();
@@ -436,7 +455,7 @@ TEST_F(JoinTest, OuterRefHoldsCurrentLeftRowAtEveryRightOpen) {
     EXPECT_EQ(rp->seenOuter, left);
 }
 
-TEST_F(JoinTest, OuterRefIsNullAfterExhaustionAndAfterClose) {
+TEST_P(JoinTest, OuterRefIsNullAfterExhaustionAndAfterClose) {
     ins(kA, I(1), "a");
     ins(kB, I(1), "b");
     auto ref = std::make_unique<OuterRowRef>();
@@ -451,7 +470,7 @@ TEST_F(JoinTest, OuterRefIsNullAfterExhaustionAndAfterClose) {
     EXPECT_EQ(j->outerRef()->row, nullptr); // nakon close()
 }
 
-TEST_F(JoinTest, OuterRefIsNullAfterCloseMidIteration) {
+TEST_P(JoinTest, OuterRefIsNullAfterCloseMidIteration) {
     ins(kA, I(1), "a1");
     ins(kA, I(1), "a2");
     ins(kB, I(1), "b");
@@ -463,7 +482,7 @@ TEST_F(JoinTest, OuterRefIsNullAfterCloseMidIteration) {
     EXPECT_EQ(j->outerRef()->row, nullptr);
 }
 
-TEST_F(JoinTest, JoinWithoutRefHasNullOuterRef) {
+TEST_P(JoinTest, JoinWithoutRefHasNullOuterRef) {
     ins(kA, I(1), "a");
     ins(kB, I(1), "b");
     auto j = join(scan(kA), scan(kB), {eqKeys()}, nullptr);
@@ -472,7 +491,7 @@ TEST_F(JoinTest, JoinWithoutRefHasNullOuterRef) {
     EXPECT_EQ(j->outerRef(), nullptr);
 }
 
-TEST_F(JoinTest, OuterRefPointerIsStableAcrossReopen) {
+TEST_P(JoinTest, OuterRefPointerIsStableAcrossReopen) {
     ins(kA, I(1), "a");
     ins(kB, I(1), "b");
     auto j = join(scan(kA), scan(kB), {eqKeys()}, std::make_unique<OuterRowRef>());
@@ -484,7 +503,7 @@ TEST_F(JoinTest, OuterRefPointerIsStableAcrossReopen) {
 
 // --- Troslojni join ----------------------------------------------------------
 
-TEST_F(JoinTest, ThreeWayJoinUsesCorrectPositions) {
+TEST_P(JoinTest, ThreeWayJoinUsesCorrectPositions) {
     ins(kA, I(1), "a1");
     ins(kA, I(2), "a2");
     ins(kA, I(3), "a3");
@@ -513,7 +532,7 @@ TEST_F(JoinTest, ThreeWayJoinUsesCorrectPositions) {
     EXPECT_EQ(rows, expected);
 }
 
-TEST_F(JoinTest, ThreeWayConjunctOnOuterAndInnermostSlotsSkippingMiddle) {
+TEST_P(JoinTest, ThreeWayConjunctOnOuterAndInnermostSlotsSkippingMiddle) {
     ins(kA, I(1), "a");
     ins(kB, I(9), "b");
     ins(kC, I(1), "c");
@@ -534,12 +553,23 @@ TEST_F(JoinTest, ThreeWayConjunctOnOuterAndInnermostSlotsSkippingMiddle) {
 
 // --- Integracija: IndexScan::param unutarnje strane naspram SeqScana ---------
 
-class JoinIndexIntegration : public JoinTest, public ::testing::WithParamInterface<IndexKind> {};
+using JoinIndexParam = std::tuple<StorageKind, IndexKind>;
+
+class JoinIndexIntegration : public ::testing::TestWithParam<JoinIndexParam>,
+                             protected JoinHarness {
+  protected:
+    JoinIndexIntegration() : JoinHarness(std::get<0>(GetParam())) {}
+    void SetUp() override { createTables(); }
+    IndexKind indexKind() const { return std::get<1>(GetParam()); }
+};
 
 INSTANTIATE_TEST_SUITE_P(Kinds, JoinIndexIntegration,
-                         ::testing::Values(IndexKind::Hash, IndexKind::BTree),
-                         [](const ::testing::TestParamInfo<IndexKind>& i) {
-                             return i.param == IndexKind::Hash ? "Hash" : "BTree";
+                         ::testing::Combine(::testing::Values(StorageKind::Memory,
+                                                              StorageKind::Persistent),
+                                            ::testing::Values(IndexKind::Hash, IndexKind::BTree)),
+                         [](const ::testing::TestParamInfo<JoinIndexParam>& i) {
+                             return std::string(kindName(std::get<0>(i.param))) +
+                                    (std::get<1>(i.param) == IndexKind::Hash ? "_Hash" : "_BTree");
                          });
 
 TEST_P(JoinIndexIntegration, ParamIndexScanEqualsSeqScanJoinIncludingOrder) {
@@ -550,7 +580,7 @@ TEST_P(JoinIndexIntegration, ParamIndexScanEqualsSeqScanJoinIncludingOrder) {
     for (auto k : {2, 2, -1, 3, 3, 7, 1, -1}) {
         ins(kB, k < 0 ? N() : I(k), "b");
     }
-    st.createIndex(kB, "ix_b_k", 0, GetParam());
+    st.createIndex(kB, "ix_b_k", 0, indexKind());
 
     // Referenca: join dvaju scanova.
     NestedLoopJoin reference(scan(kA), scan(kB), {eqKeys()}, layout2(), nullptr);
@@ -581,7 +611,7 @@ TEST_P(JoinIndexIntegration, ParamIndexScanStaysEqualAfterDeletesAndUpdates) {
     for (auto k : {2, 2, 3, 3, 1, 5}) {
         bRids.push_back(ins(kB, I(k), "b"));
     }
-    st.createIndex(kB, "ix_b_k", 0, GetParam());
+    st.createIndex(kB, "ix_b_k", 0, indexKind());
     st.remove(kB, bRids[1]);
     st.update(kB, bRids[2], {N(), makeText("b-null")});
     st.update(kB, bRids[4], {I(4), makeText(std::string(4000, 'z').c_str())});
@@ -600,7 +630,7 @@ TEST_P(JoinIndexIntegration, ParamIndexScanReceivesOuterRefViaOuterRefAccessor) 
     ins(kA, I(1), "a");
     ins(kA, I(2), "a");
     ins(kB, I(2), "b");
-    st.createIndex(kB, "ix_b_k", 0, GetParam());
+    st.createIndex(kB, "ix_b_k", 0, indexKind());
     // ref se dohvaća tek nakon izgradnje joina, preko outerRef().
     auto ref = std::make_unique<OuterRowRef>();
     const OuterRowRef* raw = ref.get();

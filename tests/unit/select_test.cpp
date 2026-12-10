@@ -13,6 +13,7 @@
 #include "executor/build.h"
 #include "executor/select.h"
 #include "planner_test_util.h"
+#include "storage_factory.h"
 
 using namespace lusql;
 using namespace lusql::testutil;
@@ -32,7 +33,9 @@ Value N() {
 }
 
 // §14: users(id,name,age,city_id), cities(id,name), orders(id,user_id,total).
-class SelectFixture : public ::testing::Test {
+// Korak 11c.6: SelectFixture i IndexEquivalence idu nad InMemoryStorage i PersistentStorage
+// (pool 16). TempDir je prvi član (uništava se zadnji, nakon storagea).
+class SelectFixture : public ::testing::TestWithParam<StorageKind> {
   protected:
     void SetUp() override {
         cat = makeFixtureCatalog();
@@ -81,45 +84,50 @@ class SelectFixture : public ::testing::Test {
         return out;
     }
 
+    TempDir dir_;
     Catalog cat;
-    InMemoryStorage st;
+    std::unique_ptr<StorageEngine> owned_ = makeStorage(GetParam(), dir_);
+    StorageEngine& st = *owned_;
     TableId users = 0, cities = 0, orders = 0;
 };
+INSTANTIATE_TEST_SUITE_P(Storages, SelectFixture,
+                         ::testing::Values(StorageKind::Memory, StorageKind::Persistent),
+                         StorageKindName{});
 
 } // namespace
 
 // --- upiti iz §14 --------------------------------------------------------------
 
-TEST_F(SelectFixture, AgeGreaterThan30) {
+TEST_P(SelectFixture, AgeGreaterThan30) {
     const auto r = run("SELECT name, age FROM users WHERE age > 30");
     EXPECT_EQ(r.columns, (std::vector<std::string>{"name", "age"}));
     EXPECT_EQ(r.rows, (std::vector<Row>{{T("Cy"), I(40)}}));
 }
 
-TEST_F(SelectFixture, AgeEquals30) {
+TEST_P(SelectFixture, AgeEquals30) {
     EXPECT_EQ(run("SELECT name FROM users WHERE age = 30").rows,
               (std::vector<Row>{{T("Ada")}, {T("Zoe")}}));
 }
 
-TEST_F(SelectFixture, AgeNotEquals30DoesNotReturnNullAge) {
+TEST_P(SelectFixture, AgeNotEquals30DoesNotReturnNullAge) {
     EXPECT_EQ(run("SELECT name FROM users WHERE age <> 30").rows, (std::vector<Row>{{T("Cy")}}));
 }
 
-TEST_F(SelectFixture, AgeIsNull) {
+TEST_P(SelectFixture, AgeIsNull) {
     EXPECT_EQ(run("SELECT name FROM users WHERE age IS NULL").rows, (std::vector<Row>{{T("Ben")}}));
 }
 
-TEST_F(SelectFixture, IdNotPresentGivesNoRows) {
+TEST_P(SelectFixture, IdNotPresentGivesNoRows) {
     const auto r = run("SELECT * FROM users WHERE id = 999");
     EXPECT_TRUE(r.rows.empty());
     EXPECT_EQ(r.columns, (std::vector<std::string>{"id", "name", "age", "city_id"}));
 }
 
-TEST_F(SelectFixture, IdAbove127IsFound) {
+TEST_P(SelectFixture, IdAbove127IsFound) {
     EXPECT_EQ(run("SELECT name FROM users WHERE id = 1000").rows, (std::vector<Row>{{T("Zoe")}}));
 }
 
-TEST_F(SelectFixture, TwoTableJoin) {
+TEST_P(SelectFixture, TwoTableJoin) {
     const auto r = run("SELECT u.name, c.name FROM users u JOIN cities c ON u.city_id = c.id");
     EXPECT_EQ(r.columns, (std::vector<std::string>{"u.name", "c.name"}));
     EXPECT_EQ(r.rows,
@@ -127,7 +135,7 @@ TEST_F(SelectFixture, TwoTableJoin) {
                   {T("Ada"), T("Zagreb")}, {T("Ben"), T("Zagreb")}, {T("Cy"), T("Split")}}));
 }
 
-TEST_F(SelectFixture, ThreeTableJoin) {
+TEST_P(SelectFixture, ThreeTableJoin) {
     const auto r = run("SELECT u.name, c.name, o.total FROM users u JOIN cities c "
                        "ON u.city_id = c.id JOIN orders o ON o.user_id = u.id");
     EXPECT_EQ(r.rows, (std::vector<Row>{{T("Ada"), T("Zagreb"), I(50)},
@@ -135,7 +143,7 @@ TEST_F(SelectFixture, ThreeTableJoin) {
                                         {T("Cy"), T("Split"), I(99)}}));
 }
 
-TEST_F(SelectFixture, AmbiguousColumnIsRejectedByBinderBeforeAnyRowIsRead) {
+TEST_P(SelectFixture, AmbiguousColumnIsRejectedByBinderBeforeAnyRowIsRead) {
     try {
         run("SELECT name FROM users JOIN cities ON users.city_id = cities.id");
         FAIL() << "očekivana greška";
@@ -144,31 +152,31 @@ TEST_F(SelectFixture, AmbiguousColumnIsRejectedByBinderBeforeAnyRowIsRead) {
     }
 }
 
-TEST_F(SelectFixture, GreaterOrEqual30WithBTreeIndexPresentNamesAreAdaCyZoe) {
+TEST_P(SelectFixture, GreaterOrEqual30WithBTreeIndexPresentNamesAreAdaCyZoe) {
     st.createIndex(users, "idx_users_age", 2, IndexKind::BTree);
     const auto r = run("SELECT name FROM users WHERE age >= 30");
     EXPECT_EQ(r.rows, (std::vector<Row>{{T("Ada")}, {T("Cy")}, {T("Zoe")}}));
 }
 
-TEST_F(SelectFixture, SelectStarOverJoinReturnsConcatenatedRowsInFromOrder) {
+TEST_P(SelectFixture, SelectStarOverJoinReturnsConcatenatedRowsInFromOrder) {
     const auto r = run("SELECT * FROM users u JOIN cities c ON u.city_id = c.id WHERE c.id = 20");
     EXPECT_EQ(r.columns, (std::vector<std::string>{"id", "name", "age", "city_id", "id", "name"}));
     EXPECT_EQ(r.rows, (std::vector<Row>{{I(3), T("Cy"), I(40), I(20), I(20), T("Split")}}));
 }
 
-TEST_F(SelectFixture, ProjectReordersAndRepeats) {
+TEST_P(SelectFixture, ProjectReordersAndRepeats) {
     const auto r = run("SELECT age, id, id FROM users WHERE id = 3");
     EXPECT_EQ(r.rows, (std::vector<Row>{{I(40), I(3), I(3)}}));
 }
 
-TEST_F(SelectFixture, EmptyTableAndConstantFalse) {
+TEST_P(SelectFixture, EmptyTableAndConstantFalse) {
     EXPECT_TRUE(run("SELECT * FROM users WHERE 1 = 2").rows.empty());
     EXPECT_TRUE(run("SELECT u.id FROM users u JOIN cities c ON 1 = 2").rows.empty());
     // Kartezijev produkt: 4 x 3
     EXPECT_EQ(run("SELECT u.id FROM users u JOIN cities c ON TRUE").rows.size(), 12U);
 }
 
-TEST_F(SelectFixture, NullJoinKeysNeverMatch) {
+TEST_P(SelectFixture, NullJoinKeysNeverMatch) {
     // Zoe ima city_id NULL; cities nema NULL id; NULL = NULL je UNKNOWN.
     st.insert(cities, {N(), T("NoId")});
     const auto r = run("SELECT u.name FROM users u JOIN cities c ON u.city_id = c.id "
@@ -176,7 +184,7 @@ TEST_F(SelectFixture, NullJoinKeysNeverMatch) {
     EXPECT_TRUE(r.rows.empty());
 }
 
-TEST_F(SelectFixture, SelfJoin) {
+TEST_P(SelectFixture, SelfJoin) {
     const auto r = run("SELECT a.name, b.name FROM users a JOIN users b ON a.city_id = b.city_id "
                        "WHERE a.id < b.id");
     EXPECT_EQ(r.rows, (std::vector<Row>{{T("Ada"), T("Ben")}}));
@@ -184,12 +192,12 @@ TEST_F(SelectFixture, SelfJoin) {
 
 // --- rowCountsOf ------------------------------------------------------------------
 
-TEST_F(SelectFixture, RowCountsOfIsEmptyForSingleTable) {
+TEST_P(SelectFixture, RowCountsOfIsEmptyForSingleTable) {
     auto stmt = bindSql(cat, "SELECT * FROM users");
     EXPECT_TRUE(executor::rowCountsOf(stmt->as<bound::BoundSelect>(), st).empty());
 }
 
-TEST_F(SelectFixture, RowCountsOfIsPerSlotForJoin) {
+TEST_P(SelectFixture, RowCountsOfIsPerSlotForJoin) {
     auto two = bindSql(cat, "SELECT * FROM users u JOIN cities c ON u.city_id = c.id");
     EXPECT_EQ(executor::rowCountsOf(two->as<bound::BoundSelect>(), st),
               (std::vector<std::size_t>{4, 3}));
@@ -199,7 +207,7 @@ TEST_F(SelectFixture, RowCountsOfIsPerSlotForJoin) {
               (std::vector<std::size_t>{4, 3, 4}));
 }
 
-TEST_F(SelectFixture, RowCountsOfDoesNotCountDeletedRows) {
+TEST_P(SelectFixture, RowCountsOfDoesNotCountDeletedRows) {
     const RID extra = st.insert(cities, {I(40), T("Pula")});
     auto stmt = bindSql(cat, "SELECT * FROM users u JOIN cities c ON u.city_id = c.id");
     const auto& s = stmt->as<bound::BoundSelect>();
@@ -210,7 +218,7 @@ TEST_F(SelectFixture, RowCountsOfDoesNotCountDeletedRows) {
 
 // --- buildSource ----------------------------------------------------------------------
 
-TEST_F(SelectFixture, BuildSourceIndexParamWithoutOuterThrowsInternal) {
+TEST_P(SelectFixture, BuildSourceIndexParamWithoutOuterThrowsInternal) {
     ScanAccess a;
     a.kind = Access::IndexParam;
     a.index = "idx_cities_id";
@@ -220,7 +228,7 @@ TEST_F(SelectFixture, BuildSourceIndexParamWithoutOuterThrowsInternal) {
     EXPECT_INTERNAL_WITH(executor::buildSource(scan, st, nullptr), "outer row");
 }
 
-TEST_F(SelectFixture, BuildSourceSeqAndIndexEqReturnRidsAndRows) {
+TEST_P(SelectFixture, BuildSourceSeqAndIndexEqReturnRidsAndRows) {
     st.createIndex(users, "idx_users_id", 0, IndexKind::Hash);
     ScanAccess eq;
     eq.kind = Access::IndexEq;
@@ -238,7 +246,7 @@ TEST_F(SelectFixture, BuildSourceSeqAndIndexEqReturnRidsAndRows) {
     EXPECT_EQ(drainItems(*all).size(), 4U);
 }
 
-TEST_F(SelectFixture, BuildSourceIndexRangeMatchesSeqFilter) {
+TEST_P(SelectFixture, BuildSourceIndexRangeMatchesSeqFilter) {
     st.createIndex(users, "idx_users_age", 2, IndexKind::BTree);
     ScanAccess rg;
     rg.kind = Access::IndexRange;
@@ -274,7 +282,7 @@ std::vector<std::string> sortedFlat(const std::vector<Row>& rows) {
 
 } // namespace
 
-TEST_F(SelectFixture, IndexParamJoinGivesSameMultisetAsSeqJoin) {
+TEST_P(SelectFixture, IndexParamJoinGivesSameMultisetAsSeqJoin) {
     // Duplikati i NULL ključevi s obje strane, da multiskup nešto dokazuje.
     st.insert(cities, {I(10), T("Zagreb2")});
     st.insert(cities, {N(), T("NullCity")});
@@ -316,7 +324,7 @@ TEST_F(SelectFixture, IndexParamJoinGivesSameMultisetAsSeqJoin) {
     }
 }
 
-TEST_F(SelectFixture, IndexParamJoinWithNullOuterKeyYieldsNoRowsForThatOuterRow) {
+TEST_P(SelectFixture, IndexParamJoinWithNullOuterKeyYieldsNoRowsForThatOuterRow) {
     st.createIndex(cities, "idx_cities_id", 0, IndexKind::Hash);
     auto stmt = bindSql(cat, "SELECT * FROM users u JOIN cities c ON u.city_id = c.id");
     const auto& sel = stmt->as<bound::BoundSelect>();
@@ -343,7 +351,7 @@ TEST_F(SelectFixture, IndexParamJoinWithNullOuterKeyYieldsNoRowsForThatOuterRow)
 
 // --- ponovno otvaranje ------------------------------------------------------------------
 
-TEST_F(SelectFixture, BuiltTreeCanBeOpenedDrainedAndClosedTwiceWithSameResult) {
+TEST_P(SelectFixture, BuiltTreeCanBeOpenedDrainedAndClosedTwiceWithSameResult) {
     const std::vector<std::string> queries = {
         "SELECT * FROM users",
         "SELECT name FROM users WHERE age > 30",
@@ -365,7 +373,7 @@ TEST_F(SelectFixture, BuiltTreeCanBeOpenedDrainedAndClosedTwiceWithSameResult) {
     }
 }
 
-TEST_F(SelectFixture, ReopenAfterPartialDrainRestartsFromTheBeginning) {
+TEST_P(SelectFixture, ReopenAfterPartialDrainRestartsFromTheBeginning) {
     auto stmt =
         bindSql(cat, "SELECT u.name, c.name FROM users u JOIN cities c ON u.city_id = c.id");
     const auto& s = stmt->as<bound::BoundSelect>();
@@ -378,7 +386,7 @@ TEST_F(SelectFixture, ReopenAfterPartialDrainRestartsFromTheBeginning) {
     EXPECT_EQ(all.size(), 3U);
 }
 
-TEST_F(SelectFixture, RunSelectDetectsWidthMismatchBetweenPlanAndOutput) {
+TEST_P(SelectFixture, RunSelectDetectsWidthMismatchBetweenPlanAndOutput) {
     // Plan iz jednog upita, bound iz drugog s drugačijim brojem izlaznih stupaca -> internal.
     auto narrow = bindSql(cat, "SELECT * FROM users");
     auto wide = bindSql(cat, "SELECT id FROM users");
@@ -407,14 +415,17 @@ struct U {
 
 // Okruženje: fixture catalog + storage, opcionalno s indeksima, i model tablice users.
 struct Env {
+    TempDir dir; // prvi član: uništava se zadnji
     Catalog cat;
-    InMemoryStorage st;
+    std::unique_ptr<StorageEngine> owned;
+    StorageEngine& st;
     bool indexed;
     TableId users = 0, cities = 0, orders = 0;
     std::vector<std::optional<U>> model; // po RID-u (insert-redoslijed), nullopt = obrisan
     std::vector<RID> userRids;
 
-    explicit Env(bool withIndexes) : indexed(withIndexes) {
+    Env(bool withIndexes, StorageKind kind)
+        : owned(makeStorage(kind, dir)), st(*owned), indexed(withIndexes) {
         cat = makeFixtureCatalog();
         for (const char* name : {"users", "cities", "orders"}) {
             const TableSchema& t = cat.getTable(name);
@@ -595,11 +606,16 @@ std::vector<SingleQ> singleTableQueries() {
     };
 }
 
+class IndexEquivalence : public ::testing::TestWithParam<StorageKind> {};
+INSTANTIATE_TEST_SUITE_P(Storages, IndexEquivalence,
+                         ::testing::Values(StorageKind::Memory, StorageKind::Persistent),
+                         StorageKindName{});
+
 } // namespace
 
-TEST(IndexEquivalence, SingleTableSameRowsInSameOrderAsScanInEveryState) {
-    Env plain(false);
-    Env idx(true);
+TEST_P(IndexEquivalence, SingleTableSameRowsInSameOrderAsScanInEveryState) {
+    Env plain(false, GetParam());
+    Env idx(true, GetParam());
     const std::vector<SingleQ> qs = singleTableQueries();
 
     auto check = [&](const char* stage) {
@@ -654,8 +670,8 @@ TEST(IndexEquivalence, SingleTableSameRowsInSameOrderAsScanInEveryState) {
     check("after deleting every id=7");
 }
 
-TEST(IndexEquivalence, DeletedRowIsNeverReturnedByScanNorByIndex) {
-    Env idx(true);
+TEST_P(IndexEquivalence, DeletedRowIsNeverReturnedByScanNorByIndex) {
+    Env idx(true, GetParam());
     idx.deleteUsers([](const U& u) { return u.id == 7; });
     for (const char* sql :
          {"SELECT * FROM users WHERE id = 7", "SELECT * FROM users",
@@ -695,9 +711,9 @@ const JoinQ kJoinQueries[] = {
 
 } // namespace
 
-TEST(IndexEquivalence, JoinGivesTheSameMultisetWithAndWithoutIndexesInEveryState) {
-    Env plain(false);
-    Env idx(true);
+TEST_P(IndexEquivalence, JoinGivesTheSameMultisetWithAndWithoutIndexesInEveryState) {
+    Env plain(false, GetParam());
+    Env idx(true, GetParam());
 
     auto check = [&](const char* stage) {
         for (const JoinQ& q : kJoinQueries) {
@@ -733,9 +749,9 @@ TEST(IndexEquivalence, JoinGivesTheSameMultisetWithAndWithoutIndexesInEveryState
     check("after update and insert");
 }
 
-TEST(IndexEquivalence, JoinResultDoesNotDependOnFromOrderAndColumnsFollowTheQuery) {
+TEST_P(IndexEquivalence, JoinResultDoesNotDependOnFromOrderAndColumnsFollowTheQuery) {
     for (const bool indexed : {false, true}) {
-        Env env(indexed);
+        Env env(indexed, GetParam());
         SCOPED_TRACE(indexed ? "indexed" : "plain");
         // Sva tri tablice, svih 6 permutacija; uvjeti u WHERE da bi svaki redoslijed bio dopušten.
         const char* tabs[3] = {"users u", "cities c", "orders o"};
@@ -759,16 +775,16 @@ TEST(IndexEquivalence, JoinResultDoesNotDependOnFromOrderAndColumnsFollowTheQuer
         } while (std::next_permutation(p, p + 3));
     }
     // Isti rezultat i između okruženja.
-    Env a(false);
-    Env b(true);
+    Env a(false, GetParam());
+    Env b(true, GetParam());
     const char* q = "SELECT u.id, c.id, o.id FROM orders o JOIN cities c ON TRUE JOIN users u ON "
                     "u.city_id = c.id AND o.user_id = u.id";
     EXPECT_EQ(msFlat(a.run(q).rows), msFlat(b.run(q).rows));
 }
 
-TEST(IndexEquivalence, TwoTableFromOrderSwapGivesSameMultisetAndSelectStarFollowsFromOrder) {
+TEST_P(IndexEquivalence, TwoTableFromOrderSwapGivesSameMultisetAndSelectStarFollowsFromOrder) {
     for (const bool indexed : {false, true}) {
-        Env env(indexed);
+        Env env(indexed, GetParam());
         SCOPED_TRACE(indexed ? "indexed" : "plain");
         const SelectResult ab = env.run("SELECT u.id, u.name, u.age, u.city_id, c.id, c.name "
                                         "FROM users u JOIN cities c ON u.city_id = c.id");
@@ -791,8 +807,8 @@ TEST(IndexEquivalence, TwoTableFromOrderSwapGivesSameMultisetAndSelectStarFollow
     }
 }
 
-TEST(IndexEquivalence, NullKeysNeverJoinThroughIndexParam) {
-    Env env(true);
+TEST_P(IndexEquivalence, NullKeysNeverJoinThroughIndexParam) {
+    Env env(true, GetParam());
     const char* sql = "SELECT u.id, u.city_id, c.id FROM users u JOIN cities c ON u.city_id = c.id";
     const Planned p = env.plan(sql);
     ASSERT_TRUE(usesAccess(p, Access::IndexParam));
@@ -824,8 +840,8 @@ TEST(IndexEquivalence, NullKeysNeverJoinThroughIndexParam) {
     EXPECT_EQ(executor::runSelect(q.select(), *q.plan, env.st).rows.size(), expected);
 }
 
-TEST(IndexEquivalence, TreeWithIndexParamCanBeOpenedDrainedAndClosedTwice) {
-    Env env(true);
+TEST_P(IndexEquivalence, TreeWithIndexParamCanBeOpenedDrainedAndClosedTwice) {
+    Env env(true, GetParam());
     const char* queries[] = {
         "SELECT u.id, c.id FROM users u JOIN cities c ON u.city_id = c.id",
         ("SELECT u.id, c.id, o.id FROM users u JOIN cities c ON u.city_id = c.id "
@@ -855,9 +871,9 @@ TEST(IndexEquivalence, TreeWithIndexParamCanBeOpenedDrainedAndClosedTwice) {
 
 // --- A3: raspon nad stupcem koji ima samo HASH indeks ---------------------------------------
 
-TEST(IndexEquivalence, RangeOnHashOnlyColumnIsSeqAndExecutesWithoutThrowing) {
-    Env plain(false);
-    Env idx(true); // users.id i users.name imaju samo HASH
+TEST_P(IndexEquivalence, RangeOnHashOnlyColumnIsSeqAndExecutesWithoutThrowing) {
+    Env plain(false, GetParam());
+    Env idx(true, GetParam()); // users.id i users.name imaju samo HASH
     for (const char* where :
          {"id > 30", "id < 5", "id >= 30", "id <= 5", "id BETWEEN 5 AND 12", "10 < id",
           "id > 3 AND id < 9", "name >= 'n3'", "name BETWEEN 'n1' AND 'n3'"}) {

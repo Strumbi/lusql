@@ -64,10 +64,22 @@ inline SqlResult runBound(Catalog& cat, StorageEngine& st, const bound::BoundSta
     return std::monostate{};
 }
 
+// Svaka naredba je jedna "naredba" storagea (kao u Engine::execute): begin -> izvršenje -> commit,
+// a pri iznimci rollback. Za InMemoryStorage i dvojnike to su no-opovi; za PersistentStorage
+// (korak 11c.6) je to nužno: persistCatalog odbija DDL dok postoje nepotvrđene izmjene redaka.
+// Bind se radi PRIJE begina (semantičke greške ne smiju dotaknuti storage).
 inline SqlResult runSql(Catalog& cat, StorageEngine& st, std::string_view sql) {
     auto ast = parseStatement(sql);
     bound::BoundStmtPtr stmt = analyzer::Binder(cat).bind(*ast);
-    return runBound(cat, st, *stmt);
+    st.beginStatement();
+    try {
+        SqlResult r = runBound(cat, st, *stmt);
+        st.commitStatement();
+        return r;
+    } catch (...) {
+        st.rollbackStatement();
+        throw;
+    }
 }
 
 // Pomagala za čitanje rezultata.

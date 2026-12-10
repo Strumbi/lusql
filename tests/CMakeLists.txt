@@ -68,6 +68,7 @@ add_executable(lusql_tests
   unit/schema_test.cpp
   unit/script_test.cpp
   unit/smoke_test.cpp
+  unit/storage_contract_test.cpp
   unit/storage_engine_test.cpp
   unit/storage_index_test.cpp
   unit/table_heap_test.cpp
@@ -75,6 +76,7 @@ add_executable(lusql_tests
   unit/tri_test.cpp
   unit/type_test.cpp
   unit/value_test.cpp
+  persistence/big_data_test.cpp
   persistence/crash_test.cpp
 )
 target_include_directories(lusql_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -89,6 +91,17 @@ set(LUSQL_GOLDEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/golden)
 add_dependencies(lusql_tests lusql)  # ctest zahtijeva izgradjenu lusql binarku
 add_test(NAME golden
   COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR})
+# Korak 11c.6: iste skripte i ISTE .out datoteke nad trajnom pohranom (--db <temp> --pool 16).
+# Svaka razlika izlaza je nalaz (razlika ponašanja storagea); .out se ne mijenja.
+add_test(NAME golden_persistent
+  COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR} --persistent)
+# Korak 11c.6: rad pod `ulimit -v` uz --pool 16 i 50x više podataka. Skripta se sama preskače
+# (izlaz 77 -> ctest "Skipped") osim na Linuxu uz LUSQL_SANITIZE=OFF: ASan rezervira golem
+# virtualni prostor, a RLIMIT_AS se na macOS-u ne provodi. Vidi zaglavlje ulimit_test.sh.
+add_test(NAME ulimit_pool
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/persistence/ulimit_test.sh $<TARGET_FILE:lusql>
+          ${LUSQL_SANITIZE} ${CMAKE_SYSTEM_NAME})
+set_tests_properties(ulimit_pool PROPERTIES SKIP_RETURN_CODE 77)
 # Faza 10 (10.6): izlazni kodovi binarke (0 / 1 / 2) i --db.
 add_test(NAME cli_exit_codes
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli_exit_codes.sh $<TARGET_FILE:lusql>)

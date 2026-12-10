@@ -11,6 +11,7 @@
 
 #include "pipeline_test_util.h"
 #include "storage_doubles.h"
+#include "storage_factory.h"
 
 using namespace lusql;
 using namespace lusql::testutil;
@@ -85,7 +86,9 @@ TEST(StorageDoubles, FailingStorageFiresOnlyOnNthCallAndOnlyOnce) {
 // D2: nula čitanja, nula promjena
 // ---------------------------------------------------------------------------
 
-class Atomicity : public ::testing::Test {
+// Korak 11c.6: Atomicity i Compensation idu nad InMemoryStorage i PersistentStorage (pool 16).
+// Dekoratori (CountingStorage/FailingStorage) omataju odabrani storage; TempDir je prvi član.
+class Atomicity : public ::testing::TestWithParam<StorageKind> {
   protected:
     void SetUp() override {
         loadFixture14(cat, st);
@@ -107,34 +110,38 @@ class Atomicity : public ::testing::Test {
         EXPECT_EQ(st.writes(), 0u) << sql;
     }
 
+    TempDir dir_;
     Catalog cat;
-    CountingStorage st;
+    CountingStorage st{makeStorage(GetParam(), dir_)};
 };
+INSTANTIATE_TEST_SUITE_P(Storages, Atomicity,
+                         ::testing::Values(StorageKind::Memory, StorageKind::Persistent),
+                         StorageKindName{});
 
-TEST_F(Atomicity, FailedUpdateTypeErrorTouchesNothing) {
+TEST_P(Atomicity, FailedUpdateTypeErrorTouchesNothing) {
     const Rows before = rows("SELECT * FROM users");
     expectRejectedWithNoStorageCalls("UPDATE users SET age = 'x' WHERE id = 1",
                                      ErrorKind::TypeMismatch);
     EXPECT_EQ(rows("SELECT * FROM users"), before);
 }
 
-TEST_F(Atomicity, FailedInsertsTouchNothing) {
-    const std::size_t n = st.inner().rowCount(cat.getTable("users").id);
+TEST_P(Atomicity, FailedInsertsTouchNothing) {
+    const std::size_t n = st.storage().rowCount(cat.getTable("users").id);
     expectRejectedWithNoStorageCalls("INSERT INTO users VALUES (10, 'a', 1, 1), (11, 'b', 2, 1), "
                                      "(12, 'c', 'x', 1), (13, 'd', 4, 1), (14, 'e', 5, 1)",
                                      ErrorKind::TypeMismatch);
     expectRejectedWithNoStorageCalls("INSERT INTO users VALUES (10, 'a', 1, 1), (11, 'b')",
                                      ErrorKind::ValueCount);
-    EXPECT_EQ(st.inner().rowCount(cat.getTable("users").id), n);
+    EXPECT_EQ(st.storage().rowCount(cat.getTable("users").id), n);
 }
 
-TEST_F(Atomicity, FailedDeleteAndUpdateBindErrorsTouchNothing) {
+TEST_P(Atomicity, FailedDeleteAndUpdateBindErrorsTouchNothing) {
     expectRejectedWithNoStorageCalls("DELETE FROM users WHERE nope = 1", ErrorKind::UnknownColumn);
     expectRejectedWithNoStorageCalls("UPDATE users SET age = 1 WHERE name > 5",
                                      ErrorKind::TypeMismatch);
 }
 
-TEST_F(Atomicity, FailedDdlTouchesNeitherStorageNorCatalog) {
+TEST_P(Atomicity, FailedDdlTouchesNeitherStorageNorCatalog) {
     const Catalog before = cat;
     const auto bytes = cat.serialize();
     expectRejectedWithNoStorageCalls("CREATE TABLE users (a INTEGER)", ErrorKind::TableExists);
@@ -148,7 +155,7 @@ TEST_F(Atomicity, FailedDdlTouchesNeitherStorageNorCatalog) {
 }
 
 // POZITIVNA KONTROLA: bez nje bi i dvojnik koji ništa ne broji prošao sve gornje testove.
-TEST_F(Atomicity, PositiveControlSuccessfulUpdateIsCounted) {
+TEST_P(Atomicity, PositiveControlSuccessfulUpdateIsCounted) {
     st.resetCounters();
     const std::size_t n = countOf(runSql(cat, st, "UPDATE users SET age = 31 WHERE age = 30"));
     EXPECT_EQ(n, 2u);
@@ -159,7 +166,7 @@ TEST_F(Atomicity, PositiveControlSuccessfulUpdateIsCounted) {
     EXPECT_EQ(st.writes(), n);
 }
 
-TEST_F(Atomicity, PositiveControlSuccessfulDeleteAndInsertAreCounted) {
+TEST_P(Atomicity, PositiveControlSuccessfulDeleteAndInsertAreCounted) {
     st.resetCounters();
     const std::size_t d = countOf(runSql(cat, st, "DELETE FROM users WHERE age = 30"));
     EXPECT_EQ(d, 2u);
@@ -175,7 +182,7 @@ TEST_F(Atomicity, PositiveControlSuccessfulDeleteAndInsertAreCounted) {
     EXPECT_EQ(st.reads(), 0u); // BUILD ne čita storage
 }
 
-TEST_F(Atomicity, PositiveControlSuccessfulDdlIsCounted) {
+TEST_P(Atomicity, PositiveControlSuccessfulDdlIsCounted) {
     st.resetCounters();
     runSql(cat, st, "CREATE TABLE z (a INTEGER)");
     EXPECT_EQ(st.count(Op::CreateTable), 1u);
@@ -187,7 +194,7 @@ TEST_F(Atomicity, PositiveControlSuccessfulDdlIsCounted) {
     EXPECT_EQ(st.count(Op::DropTable), 1u);
 }
 
-TEST_F(Atomicity, EventLogAllReadsPrecedeFirstWriteForUpdateAndDelete) {
+TEST_P(Atomicity, EventLogAllReadsPrecedeFirstWriteForUpdateAndDelete) {
     for (const char* sql :
          {"UPDATE users SET age = age", "UPDATE users SET age = 1 WHERE id = 1",
           "DELETE FROM users WHERE id = 3", "UPDATE users SET age = 2 WHERE age >= 1",
@@ -213,7 +220,7 @@ TEST_F(Atomicity, EventLogAllReadsPrecedeFirstWriteForUpdateAndDelete) {
 }
 
 // Provjera da je sama provjera redoslijeda sposobna pasti.
-TEST_F(Atomicity, EventLogCheckerDetectsInterleaving) {
+TEST_P(Atomicity, EventLogCheckerDetectsInterleaving) {
     CountingStorage s;
     s.createTable(1, {Type::Integer});
     const RID r = s.insert(1, {makeInt(1)});
@@ -233,7 +240,7 @@ static std::size_t indexOfFirstWrite(const CountingStorage& s) {
     return s.log().size();
 }
 
-TEST_F(Atomicity, IteratorIsDestroyedBeforeFirstWriteForSeqScanUpdateAndDelete) {
+TEST_P(Atomicity, IteratorIsDestroyedBeforeFirstWriteForSeqScanUpdateAndDelete) {
     // Bez filtra po indeksiranom stupcu: koristi se SeqScan (idx_users_id postoji samo na id).
     for (const char* sql : {"UPDATE users SET age = 2 WHERE age >= 1", "UPDATE users SET age = age",
                             "DELETE FROM users WHERE age >= 1", "DELETE FROM users"}) {
@@ -258,7 +265,7 @@ TEST_F(Atomicity, IteratorIsDestroyedBeforeFirstWriteForSeqScanUpdateAndDelete) 
     }
 }
 
-TEST_F(Atomicity, IndexScanUpdateAndDeleteReadBeforeWritesAndOpenNoStorageIterator) {
+TEST_P(Atomicity, IndexScanUpdateAndDeleteReadBeforeWritesAndOpenNoStorageIterator) {
     // IndexScan nema RowIterator: rids_ se kopiraju iz indeksa, retci se čitaju s get().
     // Zato nema Scan/IteratorDestroyed događaja; dokaz je da sva čitanja prethode pisanju.
     for (const char* sql :
@@ -277,7 +284,7 @@ TEST_F(Atomicity, IndexScanUpdateAndDeleteReadBeforeWritesAndOpenNoStorageIterat
 }
 
 // NEGATIVNA KONTROLA: provjera zatvaranja iteratora mora moći pasti.
-TEST_F(Atomicity, IteratorDestroyedCheckerDetectsWriteWhileIteratorAlive) {
+TEST_P(Atomicity, IteratorDestroyedCheckerDetectsWriteWhileIteratorAlive) {
     CountingStorage s;
     s.createTable(1, {Type::Integer});
     const RID r = s.insert(1, {makeInt(1)});
@@ -309,7 +316,7 @@ TEST_F(Atomicity, IteratorDestroyedCheckerDetectsWriteWhileIteratorAlive) {
 // D3: kompenzacija
 // ---------------------------------------------------------------------------
 
-class Compensation : public ::testing::Test {
+class Compensation : public ::testing::TestWithParam<StorageKind> {
   protected:
     void SetUp() override {
         runSql(cat, st, "CREATE TABLE t (a INTEGER, b INTEGER)");
@@ -333,23 +340,27 @@ class Compensation : public ::testing::Test {
         expectIndexMatchesScan(st, tid, 1, "ib");
     }
 
+    TempDir dir_;
     Catalog cat;
-    FailingStorage st;
+    FailingStorage st{makeStorage(GetParam(), dir_)};
     TableId tid = kInvalidTableId;
 };
+INSTANTIATE_TEST_SUITE_P(Storages, Compensation,
+                         ::testing::Values(StorageKind::Memory, StorageKind::Persistent),
+                         StorageKindName{});
 
-TEST_F(Compensation, InsertFailureOnThirdOfFourRollsBackEverything) {
+TEST_P(Compensation, InsertFailureOnThirdOfFourRollsBackEverything) {
     const auto before = allRows(st, tid);
     st.arm(Op::Insert, 3);
     expectInjected("INSERT INTO t VALUES (5, 50), (6, 60), (7, 70), (8, 80)");
     st.disarm();
-    EXPECT_EQ(st.inner().rowCount(tid), before.size());
+    EXPECT_EQ(st.storage().rowCount(tid), before.size());
     EXPECT_EQ(allRows(st, tid), before);
     EXPECT_EQ(rowsOf(cat, st, "SELECT * FROM t WHERE a >= 5").size(), 0u);
     expectIndexesConsistent();
 }
 
-TEST_F(Compensation, UpdateFailureOnKthRestoresAllOldRows) {
+TEST_P(Compensation, UpdateFailureOnKthRestoresAllOldRows) {
     const auto before = allRows(st, tid);
     for (std::size_t k = 1; k <= 4; ++k) {
         st.arm(Op::Update, k);
@@ -360,7 +371,7 @@ TEST_F(Compensation, UpdateFailureOnKthRestoresAllOldRows) {
     }
 }
 
-TEST_F(Compensation, UpdateFailureCallsCompensationsInReverseOrder) {
+TEST_P(Compensation, UpdateFailureCallsCompensationsInReverseOrder) {
     st.arm(Op::Update, 3);
     expectInjected("UPDATE t SET b = 99");
     st.disarm();
@@ -376,7 +387,7 @@ TEST_F(Compensation, UpdateFailureCallsCompensationsInReverseOrder) {
     EXPECT_EQ(updated[4], updated[0]);
 }
 
-TEST_F(Compensation, ScanFailureInCollectPhaseCausesZeroWrites) {
+TEST_P(Compensation, ScanFailureInCollectPhaseCausesZeroWrites) {
     const auto before = allRows(st, tid);
     st.resetCounters();
     st.arm(Op::Scan, 1);
@@ -389,7 +400,7 @@ TEST_F(Compensation, ScanFailureInCollectPhaseCausesZeroWrites) {
     EXPECT_EQ(allRows(st, tid), before);
 }
 
-TEST_F(Compensation, IteratorNextFailureInCollectPhaseCausesZeroWrites) {
+TEST_P(Compensation, IteratorNextFailureInCollectPhaseCausesZeroWrites) {
     const auto before = allRows(st, tid);
     for (std::size_t n : {1u, 2u, 4u}) {
         st.resetCounters();
@@ -408,14 +419,22 @@ TEST_F(Compensation, IteratorNextFailureInCollectPhaseCausesZeroWrites) {
 // NIJE poželjno ponašanje, nego dokumentirano ograničenje: DELETE se ne kompenzira jer
 // StorageEngine nema operaciju koja vraća obrisani RID u život. Zatvara ga statement journal u
 // fazi 11; kad se to dogodi, ovaj test se MORA preokrenuti (retci vraćeni), a ne obrisati.
-TEST_F(Compensation,
+TEST_P(Compensation,
        DeleteFailureOnKthRemoveLeavesFirstKMinusOneDeletedIsADocumentedLimitationUntilPhase11) {
-    ASSERT_EQ(st.inner().rowCount(tid), 4u);
+    ASSERT_EQ(st.storage().rowCount(tid), 4u);
     st.arm(Op::Remove, 3);
     expectInjected("DELETE FROM t");
     st.disarm();
-    EXPECT_EQ(st.inner().rowCount(tid), 2u); // prvih k-1 = 2 ostaje obrisano
-    expectIndexesConsistent();               // makar, indeksi i scan ostaju međusobno konzistentni
+    // Korak 11c.6: ovo je JEDINA namjerna razlika storagea u ovom testu (engine.h: "to ograničenje
+    // postoji samo u memoriji"). Memory: prvih k-1 = 2 ostaje obrisano (nema journala). Persistent:
+    // runSql zove rollbackStatement() pri iznimci, pa journal vraća sva 4 retka.
+    if (GetParam() == StorageKind::Memory) {
+        EXPECT_EQ(st.storage().rowCount(tid), 2u);
+    } else {
+        EXPECT_EQ(st.storage().rowCount(tid), 4u);
+        EXPECT_EQ(allRows(st, tid).size(), 4u);
+    }
+    expectIndexesConsistent(); // makar, indeksi i scan ostaju međusobno konzistentni
 }
 
 } // namespace

@@ -11,6 +11,7 @@
 #include "pipeline_test_util.h"
 #include "planner_test_util.h"
 #include "storage_doubles.h"
+#include "storage_factory.h"
 
 using namespace lusql;
 using namespace lusql::testutil;
@@ -19,16 +20,21 @@ namespace {
 
 using Rows = std::vector<std::string>;
 
-class PipelineE2e : public ::testing::Test {
+// Korak 11c.6: nad InMemoryStorage i PersistentStorage (pool 16), oba omotana CountingStorage.
+class PipelineE2e : public ::testing::TestWithParam<StorageKind> {
   protected:
     void SetUp() override { loadFixture14(cat, st); }
     Rows rows(std::string_view sql) { return rowsOf(cat, st, sql); }
 
+    TempDir dir_; // prvi član: uništava se zadnji
     Catalog cat;
-    CountingStorage st;
+    CountingStorage st{makeStorage(GetParam(), dir_)};
 };
+INSTANTIATE_TEST_SUITE_P(Storages, PipelineE2e,
+                         ::testing::Values(StorageKind::Memory, StorageKind::Persistent),
+                         StorageKindName{});
 
-TEST_F(PipelineE2e, SameSqlTextGetsIndexScanAfterCreateIndexWithSameRows) {
+TEST_P(PipelineE2e, SameSqlTextGetsIndexScanAfterCreateIndexWithSameRows) {
     const char* sql = "SELECT * FROM users WHERE name = 'Ada'";
     const Planned before = planSql(cat, sql);
     EXPECT_NE(before.print().find("SeqScan"), std::string::npos) << before.print();
@@ -44,7 +50,7 @@ TEST_F(PipelineE2e, SameSqlTextGetsIndexScanAfterCreateIndexWithSameRows) {
     EXPECT_EQ(rows(sql), rowsBefore);
 }
 
-TEST_F(PipelineE2e, SameSqlTextSeesNewColumnAfterAlter) {
+TEST_P(PipelineE2e, SameSqlTextSeesNewColumnAfterAlter) {
     const auto first = selectOf(runSql(cat, st, "SELECT * FROM users"));
     EXPECT_EQ(first.columns.size(), 4u);
     runSql(cat, st, "ALTER TABLE users ADD COLUMN email TEXT");
@@ -58,7 +64,7 @@ TEST_F(PipelineE2e, SameSqlTextSeesNewColumnAfterAlter) {
     }
 }
 
-TEST_F(PipelineE2e, SameSqlTextFailsAfterDropAndRecreateWithoutColumn) {
+TEST_P(PipelineE2e, SameSqlTextFailsAfterDropAndRecreateWithoutColumn) {
     EXPECT_EQ(rows("SELECT name FROM users").size(), 4u);
     runSql(cat, st, "DROP TABLE users");
     runSql(cat, st, "CREATE TABLE users (id INTEGER)");
@@ -69,7 +75,7 @@ TEST_F(PipelineE2e, SameSqlTextFailsAfterDropAndRecreateWithoutColumn) {
 }
 
 // Neuspjela naredba ne pročita nijedan red i ne promijeni nijedan redak (detalji: dml_atomicity).
-TEST_F(PipelineE2e, FailedStatementReadsAndChangesNothing) {
+TEST_P(PipelineE2e, FailedStatementReadsAndChangesNothing) {
     const Rows before = rows("SELECT * FROM users");
     st.resetCounters();
     ErrorKind k = ErrorKind::Parse;
@@ -79,7 +85,7 @@ TEST_F(PipelineE2e, FailedStatementReadsAndChangesNothing) {
     EXPECT_EQ(rows("SELECT * FROM users"), before);
 }
 
-TEST_F(PipelineE2e, Fixture14BasicQueriesAfterPipelineLoad) {
+TEST_P(PipelineE2e, Fixture14BasicQueriesAfterPipelineLoad) {
     EXPECT_EQ(rows("SELECT * FROM users WHERE age <> 30"), (Rows{"3|'Cy'|40|20"}));
     EXPECT_EQ(rows("SELECT id FROM users WHERE age = NULL").size(), 0u);
     EXPECT_EQ(rows("SELECT id FROM users WHERE age IS NULL"), (Rows{"2"}));

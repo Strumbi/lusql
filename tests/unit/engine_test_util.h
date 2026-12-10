@@ -15,6 +15,7 @@
 #include "lusql/engine.h"
 #include "lusql/value.h"
 #include "storage_doubles.h"
+#include "storage_factory.h"
 
 namespace lusql::testutil {
 
@@ -66,6 +67,14 @@ inline Engine makeFixtureEngineWithoutIndexes() {
 
 inline Engine makeFixtureEngine() {
     Engine e = Engine::inMemory();
+    loadFixture(e);
+    return e;
+}
+
+// Isti fixture nad zadanom vrstom storagea (korak 11c.6): Memory ili Persistent (pool 16).
+// `dir` mora nadživjeti Engine (u fixtureu ga deklariraj PRIJE Enginea).
+inline Engine makeFixtureEngine(StorageKind kind, const TempDir& dir) {
+    Engine e = makeEngine(kind, dir);
     loadFixture(e);
     return e;
 }
