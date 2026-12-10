@@ -622,6 +622,17 @@ class CrashTest : public ::testing::Test {
         SCOPED_TRACE(sc.name + " @ " + point);
         resetDb();
         ASSERT_TRUE(killed(runOp(sc, point)));
+        // Trag da je dijete umrlo na traženoj točki, a ne prije nego što je naredba počela
+        // (killed() prihvaća bilo koji SIGKILL). Svaka BEFORE točka leži iza journal_synced ili
+        // iza prvog zapisa u journal, pa journal mora postojati; AFTER točka je iza commit
+        // točke (journal_.discard()), pa journala više nema. Provjera ide PRIJE snapshotOf,
+        // jer snapshotOf otvaranjem oporavlja i briše journal.
+        if (expectAfter)
+            ASSERT_FALSE(fs::exists(journalPath()))
+                << "journal still present: child died before the commit point, not at " << point;
+        else
+            ASSERT_TRUE(fs::exists(journalPath()))
+                << "no journal: child died before the statement reached " << point;
         const Snapshot got = snapshotOf(db_);
         const Snapshot& want = expectAfter ? refs.after : refs.before;
         EXPECT_EQ(diff(got, want), "")

@@ -1778,3 +1778,59 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
   - `Pager` ne brani `pwrite` iza kraja datoteke (stvara rupu); odgovornost za redoslijed je na pozivatelju, što journal u 11c.2 mora poštovati.
   - `PoolPageSource` čuva `pager_` koji se zasad ne koristi (`(void)pager_`); predviđen je za journal u 11c.2.
   - `decodeRow` ne provjerava da su neiskorišteni bitovi null bitmape nula (`row_codec.cpp`); nije zahtjev plana, kandidat za pooštravanje u 11c kad se obrađuje korupcija.
+
+## 2026-12-10 — Faza 11, komad 11c (koraci 11c.1–11c.6): trajna baza i zatvaranje faze 11
+- **Što je napravljeno:** šest koraka, šest commita: 11c.1 `d707635`, 11c.2 `cd9c94c`, 11c.3 `9cf2453`, 11c.4 `0058934`, 11c.5 `37ebdcf`, 11c.6 `f00f088`. Nove datoteke: `src/storage/{fault,journal,storage_contract,persistent_storage}.{h,cpp}`, `docs/ARHITEKTURA.md`, testovi `tests/unit/{db_dir_atomic,journal,persistent_storage,engine_statement_boundary,engine_persistent_ddl,persistent_open,engine_persistent_open,storage_contract}_test.cpp`, `tests/unit/storage_factory.h`, `tests/persistence/{crash,big_data}_test.cpp` i `tests/persistence/ulimit_test.sh`. Faza 11 je ovime zatvorena.
+- **11c.1 — atomarni catalog i fault injection:**
+  - `replaceFileAtomic`: tmp → `fsync` → `rename` → **`fsync` direktorija**. Bez posljednjeg koraka `rename` može nestati nakon pada.
+  - Tmp ime se izvodi **zamjenom nastavka** (`catalog.bin` → `catalog.tmp`), pa je predvidivo. `removeStaleTmp` briše **svaki** `*.tmp`; datoteke koje `.tmp` imaju samo unutar imena (`foo.tmp.bak`) ostaju.
+  - **Bug nađen testom:** tmp se prije zvao `catalog.bin.tmp`, pa ga `removeStaleTmp` nikad nije uklanjao i zaostajao bi nakon svakog pada.
+  - `fault::crashPoint`/`failPoint` čitaju `getenv` **pri svakom pozivu, bez cachea**: dijete nakon `fork()` naslijedi keširanu vrijednost pa bi crash točke u njemu bile mrtve.
+- **11c.2 — rollback journal i `PersistentStorage`:**
+  - Format journala: header `LUSQLJNL` + zapisi `FILE_SIZE` (24 B) i `PAGE` (4120 B), svaki s FNV-1a-64.
+  - **`fsync` journala je lijen**: jednom, prije prvog `pwrite`a u `.tbl`, pa veliki INSERT radi jedan `fsync`, a ne jedan po stranici.
+  - **`PersistentStorage` sam implementira `PageIO`**, a pool je konstruiran nad njim. Pravilo „journal prije podataka" tako je **strukturno zajamčeno**, a ne stvar discipline na svakom pozivištu (uključujući izbacivanje prljave stranice usred naredbe).
+  - Oporavak primjenjuje `PAGE` **prije** `FILE_SIZE`; obrnuto bi truncate odsjekao upravo vraćenu stranicu. Koristi `file_size` umjesto `Pager::pageCount`, jer ovaj baca `corrupt` na djelomičnoj zadnjoj stranici, a to je stanje koje oporavak mora **popraviti**.
+  - Replay je idempotentan; odrezan rep ili loš checksum znače kraj čitanja, **ne** korupciju.
+  - Granica naredbe u `Engine::execute`: `beginStatement` **i** `commitStatement` su unutar `try`, pa svaki put koji je dotaknuo storage završava commitom ili rollbackom.
+  - `rollbackStatement` **ponovno gradi indekse** (u memoriji su, ne journaliraju se). Neuspjeh rollbacka „otruje" storage.
+  - **`dropTable` odgađa `unlink`** do commita; da briše odmah, nijedan rollback ne bi mogao vratiti tablicu.
+  - `storage_contract` izdvaja poruke grešaka; `InMemoryStorage` prelazi na njih **bez ijednog promijenjenog znaka**, što je preduvjet za 11c.6.
+- **11c.3 — redoslijed DDL-a:**
+  - Sve četiri naredbe: validacija na kopiji → `serialize()` → izmjena storagea → **`persistCatalog` (commit točka)** → `catalog = move`.
+  - **`ddl.cpp` nema nijedan `catch` ni kompenzaciju.** Kompenzacija relativnom operacijom i poništavanje u `rollbackStatement` **ne mogu koegzistirati**: `storage.dropTable(id)` premjesti tablicu u `pendingDrops_`, a rollback je vrati, pa bi ostala „sablasna" tablica i sljedeći `CREATE TABLE` s istim id-em bi pucao. Poništavanje DDL-a živi na jednom mjestu.
+  - Rebuild indeksa u rollbacku dolazi **tek nakon** uklanjanja stupca i indeksa.
+  - **Bug nađen testom:** `createTable(7)` + `dropTable(7)` + rollback rušio je proces (UBSan null reference, ASan SEGV); zapis se sada izbacuje iz `pendingDrops_` pri undoju.
+  - Razriješeno pet `DISABLED_` reproducera iz 11c.2: tri aktivirana, dva obrisana i zamijenjena (tražila su povrat Cataloga **nakon** commit točke).
+- **11c.4 — write-through:**
+  - Nakon svake naredbe nema prljavih stranica; assert na oba izlaza iz `commitStatement`, a kako `NDEBUG` gasi assert, isto zaključavaju i eksplicitni testovi.
+  - **Destruktor ne flusha**: trajnost ne smije ovisiti o destruktorima jer se pri `kill -9` ne izvršavaju.
+  - **Odstupanje od teksta koraka:** PLAN.md traži „eksplicitni flush pri zatvaranju"; uz write-through to je prazna operacija. Formulacija je iz vremena kad je checkpoint bio otvorena opcija.
+  - `docs/ARHITEKTURA.md` (294 retka) napisan je i **provjeren protiv izvora**, uz `datoteka:redak` za svaku bajtnu tvrdnju. Usklađen je i zastarjeli ugovor u `include/lusql/engine.h`.
+- **11c.5 — pokretanje, `flock`, `--db`:**
+  - `PersistentStorage::open` je statička tvornica: `openOrCreate` → `flock` → `removeStaleTmp` → čitanje cataloga → `Journal::replay`. **Replay je prije nego itko dotakne stranice.**
+  - Datoteka `lock` se **nikad ne briše** (brisanje bi otvorilo utrku nad različitim inodeima); zaključavanje nosi deskriptor s `O_CLOEXEC`.
+  - `Engine::persistent(dir, PersistentOptions{poolPages})`; `PersistentOptions` je na razini namespacea jer ugniježđena struktura s inicijalizatorom člana ne može biti zadani argument.
+  - CLI: `--db` radi; nova zastavica `--pool` (≥ 8, `from_chars`); `--pool` bez `--db` se odbija.
+  - **Poznato ograničenje:** zaključana baza javlja se kao `internal error`, što je blago netočno. Dosljedno je odluci „bez novih `ErrorKind`", ali je najjači kandidat ako se nova vrsta ikad doda.
+- **11c.6 — oba storagea u suiteu:**
+  - Tvornica `storage_factory.h` (`Memory` | `Persistent` s poolom 16) i 140 parametriziranih testova ugovora, **bez hardkodiranih RID-ova**.
+  - **Tri razlike u ponašanju, sve legitimne:** red > 4074 B memorija prihvaća, a disk odbija (`unsupported`, nema overflow stranica); neuspjeli `DELETE` usred primjene u memoriji ostavlja djelomično stanje, a na disku ga journal vraća; početni RID je (0,0) naspram (1,0), što ugovor dopušta jer su RID-ovi neprozirni.
+  - `golden_persistent`: **istih 10 skripti kroz `--db` daje bajt-identičan izlaz**, s istim `.out` datotekama.
+  - `big_data_test`: pool 16, podaci ≥ 50× veći (20 000 redaka, ~4,1 MB), `maxResident <= 16`, `evictions > 0`.
+  - `ulimit_test.sh` radi **samo na Linuxu uz `LUSQL_SANITIZE=OFF`** (ASan rezervira golem VSZ, a `RLIMIT_AS` se na macOS-u ne provodi); prvo stvarno izvršavanje bit će u CI-ju.
+- **Testovi:** suite **1121 (prije faze) → 1914**, 0 palih. Trajanje 164 s u Debugu s ASan/UBSan, ~9 s u Releaseu. Crash testovi koriste **`fork()` + `execve()`**: goli `fork()` pod ASan-om na macOS-u ubija dijete signalom 9 u sanitizerovom locku, što je neraspoznatljivo od našeg `SIGKILL`-a, pa bi test prolazio **iz pogrešnog razloga**. Iz istog su razloga i `fork()` testovi iz 11c.1 prebačeni na taj obrazac.
+- **Poznata ograničenja faze:**
+  - **`kill -9` ne dokazuje `fsync` redoslijed**: page cache preživi smrt procesa, pa testovi dokazuju da baza preživi **gašenje procesa**, ne **nestanak napajanja**. §9 traži prvo. Redoslijed brani dizajn (`PageIO`), ne test.
+  - `dropTable(T)` pa `createTable(T)` u istoj naredbi trajno briše staru datoteku; Engine radi jedan DDL po naredbi, pa je to nedostižno.
+  - `mid_recovery` se okida samo jednom po `replay`, pa pad nakon druge vraćene stranice nije dosežan.
+  - `ulimit_pool` još nije izvršen ni na jednoj stvarnoj konfiguraciji.
+- **Proces (nastavak ranijih unosa):**
+  - **Šest palih gateova u fazi, od čega dva lažna pozitiva** u `eval_capture.py`, oba nova razreda: (1) **višeizvorni `cp`** — regex za `cp|mv|install` pretpostavlja `cp IZVOR ODREDIŠTE`, pa je kod `cp -R CMakeLists.txt cmake include src tests bench "$S/neg/"` kao odredište uzet **drugi** operand (`cmake`); (2) **razmak u putanji repoa** — putanja sadrži `5. semestar/AI agenti i automatizacija`, pa se necitirana putanja razlomila i `semestar/AI` je zabilježen kao meta pisanja. Nijedan agent nije ništa zapisao izvan svog područja; provjereno `git status`-om i commitom po commitu.
+  - **Tri stvarna prekršaja:** `sed -i.bak` nad `CMakeLists.txt` (storage-agent, 11c.2; `.bak` počišćen, build na kraju čist), `sed -i` nad `crash_test.cpp` (test-agent, 11c.2; sam prijavio i ispravio `Edit`-om) te izlazak test-agentova područja **po izričitom nalogu orkestratora** (uklanjanje `DISABLED_` prefiksa). Obrazac „pisanje izvora kroz shell" time je u fazi 11 zabilježen **četvrti i peti put ukupno**, kod različitih agenata.
+  - **Gubitak podataka pri commitanju 11a.4** (vidi raniji unos): od tada se uz svaki commit uspoređuju `md5` sume prije i poslije; do kraja faze nije bilo ponavljanja.
+  - **Commit `69e26ca` (11a.4) nije `clang-format` čist**; povijest se svjesno ne prepisuje zbog kozmetike na jednom međukoraku, jer CI provjerava vrh grane i `main`, a oba su čista.
+- **Otvoreno / sljedeće:**
+  - Faza 12 (grafičko sučelje, §11).
+  - `ulimit_pool` treba jednom proći na Linux CI-ju; limit od 128 MiB VSZ je procjena.
+  - Nema differential testa koji isti slučajni niz naredbi pušta kroz oba storagea i uspoređuje ishode; to je najjači preostali dokaz ugovora.
