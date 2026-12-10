@@ -15,42 +15,55 @@ namespace {
 
 using Rows = std::vector<std::string>;
 
-class EngineBasic : public ::testing::Test {
+// Svi testovi ove datoteke idu nad oba storagea (korak 11c.6): Memory i Persistent (pool 16).
+// TempDir je član PRIJE Enginea: Engine drži flock u tom direktoriju pa se uništava prvi.
+class EngineBasic : public ::testing::TestWithParam<StorageKind> {
   protected:
-    Engine e = makeFixtureEngine();
+    TempDir dir_;
+    Engine e = makeFixtureEngine(GetParam(), dir_);
 };
+INSTANTIATE_TEST_SUITE_P(Storages, EngineBasic,
+                         ::testing::Values(StorageKind::Memory, StorageKind::Persistent),
+                         StorageKindName{});
+
+class EngineResult : public ::testing::TestWithParam<StorageKind> {
+  protected:
+    TempDir dir_;
+    Engine e = makeEngine(GetParam(), dir_); // prazna baza
+};
+INSTANTIATE_TEST_SUITE_P(Storages, EngineResult,
+                         ::testing::Values(StorageKind::Memory, StorageKind::Persistent),
+                         StorageKindName{});
 
 // ---- Oblik rezultata ----
 
-TEST(EngineResult, CreateReturnsOk) {
-    Engine e = Engine::inMemory();
+TEST_P(EngineResult, CreateReturnsOk) {
     EXPECT_EQ(e.execute("CREATE TABLE t (a INTEGER, b TEXT)"), Result{Ok{}});
     EXPECT_EQ(e.execute("CREATE INDEX i ON t(a) USING HASH;"), Result{Ok{}});
     EXPECT_EQ(e.execute("ALTER TABLE t ADD COLUMN c INTEGER"), Result{Ok{}});
     EXPECT_EQ(e.execute("DROP TABLE t"), Result{Ok{}});
 }
 
-TEST(EngineResult, InsertReturnsAffectedCount) {
-    Engine e = Engine::inMemory();
+TEST_P(EngineResult, InsertReturnsAffectedCount) {
     ASSERT_EQ(e.execute("CREATE TABLE t (a INTEGER)"), Result{Ok{}});
     EXPECT_EQ(e.execute("INSERT INTO t VALUES (1),(2),(3)"), Result{Affected{3}});
     EXPECT_EQ(e.execute("INSERT INTO t VALUES (4)"), Result{Affected{1}});
 }
 
-TEST_F(EngineBasic, UpdateAndDeleteReturnExactCounts) {
+TEST_P(EngineBasic, UpdateAndDeleteReturnExactCounts) {
     EXPECT_EQ(e.execute("UPDATE users SET city_id = 99 WHERE age = 30"), Result{Affected{2}});
     EXPECT_EQ(e.execute("UPDATE users SET city_id = 99"), Result{Affected{4}});
     EXPECT_EQ(e.execute("DELETE FROM users WHERE age = 30"), Result{Affected{2}});
     EXPECT_EQ(e.execute("DELETE FROM users"), Result{Affected{2}});
 }
 
-TEST_F(EngineBasic, NoMatchGivesAffectedZero) {
+TEST_P(EngineBasic, NoMatchGivesAffectedZero) {
     EXPECT_EQ(e.execute("UPDATE users SET age = 1 WHERE id = 999"), Result{Affected{0}});
     EXPECT_EQ(e.execute("DELETE FROM users WHERE id = 999"), Result{Affected{0}});
     EXPECT_EQ(select(e, "SELECT * FROM users").size(), 4u);
 }
 
-TEST_F(EngineBasic, SelectColumnsCarryNamesAndTypes) {
+TEST_P(EngineBasic, SelectColumnsCarryNamesAndTypes) {
     const RowSet rs = rowsOk(e.execute("SELECT name, age FROM users WHERE age > 30"));
     EXPECT_EQ(rs.columns,
               (std::vector<ResultColumn>{{"name", Type::Text}, {"age", Type::Integer}}));
@@ -59,7 +72,7 @@ TEST_F(EngineBasic, SelectColumnsCarryNamesAndTypes) {
     EXPECT_EQ(rs.rows[0], (Row{makeText("Cy"), makeInt(40)}));
 }
 
-TEST_F(EngineBasic, SelectStarUsesSchemaNames) {
+TEST_P(EngineBasic, SelectStarUsesSchemaNames) {
     const RowSet rs = rowsOk(e.execute("SELECT * FROM users WHERE id = 1"));
     EXPECT_EQ(rs.columns, (std::vector<ResultColumn>{{"id", Type::Integer},
                                                      {"name", Type::Text},
@@ -68,14 +81,14 @@ TEST_F(EngineBasic, SelectStarUsesSchemaNames) {
     EXPECT_EQ(rowTexts(rs), (Rows{"1|'Ada'|30|10"}));
 }
 
-TEST_F(EngineBasic, QualifiedNamesAreKeptAsWritten) {
+TEST_P(EngineBasic, QualifiedNamesAreKeptAsWritten) {
     const RowSet rs =
         rowsOk(e.execute("SELECT u.name, c.name FROM users u JOIN cities c ON u.city_id = c.id"));
     EXPECT_EQ(rs.columns,
               (std::vector<ResultColumn>{{"u.name", Type::Text}, {"c.name", Type::Text}}));
 }
 
-TEST_F(EngineBasic, ColumnOrderFollowsSelectListNotJoinOrder) {
+TEST_P(EngineBasic, ColumnOrderFollowsSelectListNotJoinOrder) {
     const RowSet a =
         rowsOk(e.execute("SELECT c.name, u.name FROM users u JOIN cities c ON u.city_id = c.id"));
     EXPECT_EQ(a.columns,
@@ -88,14 +101,13 @@ TEST_F(EngineBasic, ColumnOrderFollowsSelectListNotJoinOrder) {
     EXPECT_EQ(sorted(rowTexts(b)), (Rows{"'Ada'|'Zagreb'", "'Ben'|'Zagreb'", "'Cy'|'Split'"}));
 }
 
-TEST_F(EngineBasic, DuplicateOutputNamesAreAllowed) {
+TEST_P(EngineBasic, DuplicateOutputNamesAreAllowed) {
     const RowSet rs = rowsOk(e.execute("SELECT name, name FROM users WHERE id = 1"));
     EXPECT_EQ(rs.columns, (std::vector<ResultColumn>{{"name", Type::Text}, {"name", Type::Text}}));
     EXPECT_EQ(rowTexts(rs), (Rows{"'Ada'|'Ada'"}));
 }
 
-TEST(EngineResult, EmptyTableGivesRowSetWithColumnsAndNoRows) {
-    Engine e = Engine::inMemory();
+TEST_P(EngineResult, EmptyTableGivesRowSetWithColumnsAndNoRows) {
     ASSERT_EQ(e.execute("CREATE TABLE t (a INTEGER, b TEXT)"), Result{Ok{}});
     const RowSet rs = rowsOk(e.execute("SELECT * FROM t"));
     EXPECT_EQ(rs.columns, (std::vector<ResultColumn>{{"a", Type::Integer}, {"b", Type::Text}}));
@@ -105,14 +117,12 @@ TEST(EngineResult, EmptyTableGivesRowSetWithColumnsAndNoRows) {
     EXPECT_TRUE(f.rows.empty());
 }
 
-TEST(EngineResult, DropTableIfExistsOnMissingIsOk) {
-    Engine e = Engine::inMemory();
+TEST_P(EngineResult, DropTableIfExistsOnMissingIsOk) {
     EXPECT_EQ(e.execute("DROP TABLE IF EXISTS nope"), Result{Ok{}});
     EXPECT_TRUE(e.tables().empty());
 }
 
-TEST(EngineResult, TrailingSemicolonAndWhitespaceAccepted) {
-    Engine e = Engine::inMemory();
+TEST_P(EngineResult, TrailingSemicolonAndWhitespaceAccepted) {
     EXPECT_EQ(e.execute("  CREATE TABLE t (a INTEGER) ;  \n"), Result{Ok{}});
     EXPECT_EQ(e.execute("-- komentar\nINSERT INTO t VALUES (1); -- kraj"), Result{Affected{1}});
 }
@@ -130,18 +140,22 @@ struct QueryCase {
 class Fixture14 : public ::testing::TestWithParam<QueryCase> {};
 
 TEST_P(Fixture14, GivesExactResult) {
-    Engine e = makeFixtureEngine();
     const QueryCase& c = GetParam();
-    const RowSet rs = rowsOk(e.execute(c.sql));
-    std::vector<std::string> names;
-    for (const ResultColumn& col : rs.columns) {
-        names.push_back(col.name);
-    }
-    EXPECT_EQ(names, c.columns) << c.sql;
-    if (c.ordered) {
-        EXPECT_EQ(rowTexts(rs), c.rows) << c.sql;
-    } else {
-        EXPECT_EQ(sorted(rowTexts(rs)), sorted(c.rows)) << c.sql;
+    for (StorageKind kind : allStorageKinds()) { // isti §14 rezultati nad oba storagea
+        SCOPED_TRACE(kindName(kind));
+        TempDir dir;
+        Engine e = makeFixtureEngine(kind, dir);
+        const RowSet rs = rowsOk(e.execute(c.sql));
+        std::vector<std::string> names;
+        for (const ResultColumn& col : rs.columns) {
+            names.push_back(col.name);
+        }
+        EXPECT_EQ(names, c.columns) << c.sql;
+        if (c.ordered) {
+            EXPECT_EQ(rowTexts(rs), c.rows) << c.sql;
+        } else {
+            EXPECT_EQ(sorted(rowTexts(rs)), sorted(c.rows)) << c.sql;
+        }
     }
 }
 
@@ -204,14 +218,14 @@ INSTANTIATE_TEST_SUITE_P(
                   true}),
     [](const ::testing::TestParamInfo<QueryCase>& i) { return std::string(i.param.name); });
 
-TEST_F(EngineBasic, AmbiguousColumnInJoin) {
+TEST_P(EngineBasic, AmbiguousColumnInJoin) {
     const Error err = errOf(e.execute("SELECT name FROM users JOIN cities ON "
                                       "users.city_id = cities.id"));
     EXPECT_EQ(err.kind, ErrorKind::AmbiguousColumn);
     EXPECT_EQ(err.message, "ambiguous column: name");
 }
 
-TEST_F(EngineBasic, UpdateTypeMismatchChangesNothing) {
+TEST_P(EngineBasic, UpdateTypeMismatchChangesNothing) {
     const Rows before = select(e, "SELECT * FROM users");
     const Error err = errOf(e.execute("UPDATE users SET age = 'x' WHERE id = 1"));
     EXPECT_EQ(err.kind, ErrorKind::TypeMismatch);
@@ -221,14 +235,14 @@ TEST_F(EngineBasic, UpdateTypeMismatchChangesNothing) {
 
 // ---- §13: veliki ključevi, tombstone, stabilni RID-ovi, sinkronizacija indeksa ----
 
-TEST_F(EngineBasic, Value1000FoundByScanAndByIndex) {
+TEST_P(EngineBasic, Value1000FoundByScanAndByIndex) {
     EXPECT_EQ(select(e, "SELECT name FROM users WHERE id = 1000"), (Rows{"'Zoe'"}));
     // Isti upit bez indeksa (nema indeksa na city_id, pa je ovo pun scan).
     EXPECT_EQ(select(e, "SELECT name FROM users WHERE city_id = 10 OR id = 1000").size(), 3u);
     EXPECT_EQ(select(e, "SELECT name FROM users WHERE id > 127"), (Rows{"'Zoe'"}));
 }
 
-TEST_F(EngineBasic, DeletedRowIsGoneFromScanAndIndex) {
+TEST_P(EngineBasic, DeletedRowIsGoneFromScanAndIndex) {
     ASSERT_EQ(e.execute("DELETE FROM users WHERE id = 2"), Result{Affected{1}});
     EXPECT_EQ(select(e, "SELECT name FROM users WHERE id = 2"), Rows{});      // indeks
     EXPECT_EQ(select(e, "SELECT name FROM users WHERE age IS NULL"), Rows{}); // scan
@@ -237,7 +251,7 @@ TEST_F(EngineBasic, DeletedRowIsGoneFromScanAndIndex) {
               (Rows{"'Ada'", "'Cy'", "'Zoe'"}));
 }
 
-TEST_F(EngineBasic, QueriesAfterDeleteFromMiddleStayCorrect) {
+TEST_P(EngineBasic, QueriesAfterDeleteFromMiddleStayCorrect) {
     ASSERT_EQ(e.execute("DELETE FROM users WHERE id = 3"), Result{Affected{1}});
     ASSERT_EQ(e.execute("INSERT INTO users VALUES (4,'Dan',50,20)"), Result{Affected{1}});
     EXPECT_EQ(select(e, "SELECT name FROM users WHERE id = 1000"), (Rows{"'Zoe'"}));
@@ -250,7 +264,7 @@ TEST_F(EngineBasic, QueriesAfterDeleteFromMiddleStayCorrect) {
 
 // Nakon svake mutacije isti upit preko indeksa (id, age) i preko scana (stupac bez indeksa
 // zadan istom vrijednošću) mora dati iste retke.
-TEST_F(EngineBasic, IndexAndScanAgreeAfterEveryMutation) {
+TEST_P(EngineBasic, IndexAndScanAgreeAfterEveryMutation) {
     // `id + 0` nije podržan; zato se kao scan koristi redak-usporedba s OR (indeks se ne može
     // iskoristiti za disjunkciju), a kao indeks čista jednakost.
     auto agree = [&](const char* when) {
@@ -284,14 +298,14 @@ TEST_F(EngineBasic, IndexAndScanAgreeAfterEveryMutation) {
     EXPECT_EQ(select(e, "SELECT name FROM users WHERE age = 7"), (Rows{"'Eve'"}));
 }
 
-TEST_F(EngineBasic, AlterAddColumnGivesNullForOldRows) {
+TEST_P(EngineBasic, AlterAddColumnGivesNullForOldRows) {
     ASSERT_EQ(e.execute("ALTER TABLE cities ADD COLUMN pop INTEGER"), Result{Ok{}});
     EXPECT_EQ(sorted(select(e, "SELECT * FROM cities")),
               (Rows{"10|'Zagreb'|NULL", "20|'Split'|NULL", "30|'Rijeka'|NULL"}));
     EXPECT_EQ(select(e, "SELECT name FROM cities WHERE pop IS NULL").size(), 3u);
 }
 
-TEST_F(EngineBasic, TypesOfAllKindsRoundTrip) {
+TEST_P(EngineBasic, TypesOfAllKindsRoundTrip) {
     ASSERT_EQ(e.execute("CREATE TABLE m (i INTEGER, t TEXT, b BOOLEAN, d DOUBLE)"), Result{Ok{}});
     ASSERT_EQ(e.execute("INSERT INTO m VALUES (1,'x',TRUE,NULL)"), Result{Affected{1}});
     const RowSet rs = rowsOk(e.execute("SELECT * FROM m"));

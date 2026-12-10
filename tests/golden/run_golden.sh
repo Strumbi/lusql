@@ -12,9 +12,14 @@ fi
 bin=$1
 dir=$2
 update=0
+persistent=0
 if [ "$#" -eq 3 ]; then
   if [ "$3" = "--update-golden" ]; then
     update=1
+  elif [ "$3" = "--persistent" ]; then
+    # Korak 11c.6: iste .sql skripte i ISTE .out datoteke, ali nad trajnom pohranom
+    # (--db <svjez temp direktorij> --pool 16). Nikad ne regenerira .out.
+    persistent=1
   else
     echo "unknown option: $3" >&2
     exit 2
@@ -56,7 +61,13 @@ for sql in "${files[@]}"; do
   actual="$tmp/actual.out"
 
   # Izlaz hvatamo bez obzira na exit kod binarke (greske su dio izlaza).
-  ( cd "$dir" && "$bin" "$name.sql" ) >"$actual" 2>&1 || true
+  if [ "$persistent" -eq 1 ]; then
+    # Svaka skripta dobiva vlastitu praznu bazu (pool 16); direktorij nestaje s $tmp (trap).
+    dbdir="$tmp/db-$name"
+    ( cd "$dir" && "$bin" --db "$dbdir" --pool 16 "$name.sql" ) >"$actual" 2>&1 || true
+  else
+    ( cd "$dir" && "$bin" "$name.sql" ) >"$actual" 2>&1 || true
+  fi
 
   if [ "$update" -eq 1 ]; then
     cp "$actual" "$expected"

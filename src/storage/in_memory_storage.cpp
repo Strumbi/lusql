@@ -4,6 +4,7 @@
 #include "index/hash_index.h"
 #include "index/value_key.h"
 #include "lusql/error.h"
+#include "storage/storage_contract.h"
 
 #include <cstddef>
 #include <string>
@@ -24,28 +25,9 @@ std::size_t indexFromRid(RID r) {
     return (static_cast<std::size_t>(r.page) << 16) | r.slot;
 }
 
-std::string ridText(RID r) {
-    return "(" + std::to_string(r.page) + "," + std::to_string(r.slot) + ")";
-}
-
-[[noreturn]] void unknownTable(TableId id) {
-    throw errors::internal("storage: unknown table id " + std::to_string(id));
-}
-
-void checkRow(const std::vector<Type>& types, TableId id, const Row& row) {
-    if (row.size() != types.size()) {
-        throw errors::internal("storage: row has " + std::to_string(row.size()) +
-                               " values, table " + std::to_string(id) + " has " +
-                               std::to_string(types.size()) + " columns");
-    }
-    for (std::size_t i = 0; i < row.size(); ++i) {
-        if (isNull(row[i]))
-            continue;
-        if (typeOf(row[i]) != types[i]) {
-            throw errors::internal("storage: type mismatch at column " + std::to_string(i));
-        }
-    }
-}
+using contract::checkRow;
+using contract::unknownIndex;
+using contract::unknownTable;
 
 Row padded(const Row& row, std::size_t width) {
     Row out = row;
@@ -70,11 +52,6 @@ const Value& keyAt(const Row& stored, std::size_t col) {
     return col < stored.size() ? stored[col] : kNullValue;
 }
 
-[[noreturn]] void unknownIndex(std::string_view name, TableId id) {
-    throw errors::internal("storage: unknown index " + std::string(name) + " in table " +
-                           std::to_string(id));
-}
-
 } // namespace
 
 // Lijeni iterator. Ne drži pokazivače u vector; svaki next() iznova pronalazi tablicu.
@@ -89,8 +66,7 @@ class InMemoryStorage::Iterator final : public RowIterator {
             return std::nullopt;
         auto it = s_.tables_.find(id_);
         if (it == s_.tables_.end() || it->second.generation != gen_) {
-            throw errors::internal("storage: table " + std::to_string(id_) +
-                                   " dropped during scan");
+            contract::tableDroppedDuringScan(id_);
         }
         Table& t = it->second;
         while (pos_ < t.slots.size()) {
@@ -125,13 +101,11 @@ bool InMemoryStorage::hasTable(TableId id) const noexcept {
 
 void InMemoryStorage::createTable(TableId id, std::vector<Type> columnTypes) {
     if (id == kInvalidTableId)
-        throw errors::internal("storage: invalid table id 0");
-    if (tables_.contains(id)) {
-        throw errors::internal("storage: table id " + std::to_string(id) + " already exists");
-    }
-    if (columnTypes.empty()) {
-        throw errors::internal("storage: table " + std::to_string(id) + " has no columns");
-    }
+        contract::invalidTableId();
+    if (tables_.contains(id))
+        contract::tableExists(id);
+    if (columnTypes.empty())
+        contract::tableNoColumns(id);
     Table t;
     t.generation = nextGeneration_;
     t.types = std::move(columnTypes);
@@ -186,29 +160,21 @@ RID InMemoryStorage::insert(TableId id, const Row& row) {
 Row InMemoryStorage::get(TableId id, RID rid) {
     Table& t = tableOrThrow(id);
     const std::size_t i = indexFromRid(rid);
-    if (i >= t.slots.size()) {
-        throw errors::internal("storage: rid " + ridText(rid) + " out of range in table " +
-                               std::to_string(id));
-    }
+    if (i >= t.slots.size())
+        contract::ridOutOfRange(rid, id);
     const Slot& slot = t.slots[i];
-    if (slot.deleted) {
-        throw errors::internal("storage: rid " + ridText(rid) + " is deleted in table " +
-                               std::to_string(id));
-    }
+    if (slot.deleted)
+        contract::ridDeleted(rid, id);
     return padded(slot.row, t.types.size());
 }
 
 void InMemoryStorage::update(TableId id, RID rid, const Row& row) {
     Table& t = tableOrThrow(id);
     const std::size_t i = indexFromRid(rid);
-    if (i >= t.slots.size()) {
-        throw errors::internal("storage: rid " + ridText(rid) + " out of range in table " +
-                               std::to_string(id));
-    }
-    if (t.slots[i].deleted) {
-        throw errors::internal("storage: rid " + ridText(rid) + " is deleted in table " +
-                               std::to_string(id));
-    }
+    if (i >= t.slots.size())
+        contract::ridOutOfRange(rid, id);
+    if (t.slots[i].deleted)
+        contract::ridDeleted(rid, id);
     checkRow(t.types, id, row);
     Slot& slot = t.slots[i];
     Row newRow = row; // kopija prije ikakve izmjene
@@ -259,15 +225,11 @@ void InMemoryStorage::update(TableId id, RID rid, const Row& row) {
 void InMemoryStorage::remove(TableId id, RID rid) {
     Table& t = tableOrThrow(id);
     const std::size_t i = indexFromRid(rid);
-    if (i >= t.slots.size()) {
-        throw errors::internal("storage: rid " + ridText(rid) + " out of range in table " +
-                               std::to_string(id));
-    }
+    if (i >= t.slots.size())
+        contract::ridOutOfRange(rid, id);
     Slot& slot = t.slots[i];
-    if (slot.deleted) {
-        throw errors::internal("storage: rid " + ridText(rid) + " is deleted in table " +
-                               std::to_string(id));
-    }
+    if (slot.deleted)
+        contract::ridDeleted(rid, id);
     // Index::remove za postojeći par ne alocira i ne baca (indeksi su sinkronizirani sa slotom),
     // pa ovdje nema djelomične izmjene; tombstone se postavlja tek nakon svih remove-ova.
     for (IndexEntry& e : t.indexes)
@@ -295,14 +257,10 @@ InMemoryStorage::IndexEntry* InMemoryStorage::findIndex(Table& t, std::string_vi
 void InMemoryStorage::createIndex(TableId id, std::string name, std::size_t column,
                                   IndexKind kind) {
     Table& t = tableOrThrow(id);
-    if (findIndex(t, name)) {
-        throw errors::internal("storage: index " + name + " already exists in table " +
-                               std::to_string(id));
-    }
-    if (column >= t.types.size()) {
-        throw errors::internal("storage: column " + std::to_string(column) +
-                               " out of range in table " + std::to_string(id));
-    }
+    if (findIndex(t, name))
+        contract::indexExists(name, id);
+    if (column >= t.types.size())
+        contract::columnOutOfRange(column, id);
     auto idx = makeIndex(kind, t.types[column]);
     for (std::size_t i = 0; i < t.slots.size(); ++i) {
         const Slot& slot = t.slots[i];

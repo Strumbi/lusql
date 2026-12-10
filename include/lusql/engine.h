@@ -13,11 +13,24 @@
 //   trenutnim Catalogom. Engine između poziva čuva samo Catalog i storage, nikad AST, bound
 //   naredbu ni plan (PLAN 8.6), pa DDL ne može ostaviti zastarjeli plan.
 // - Sve semantičke greške nastaju prije nego executor dotakne ijedan red.
-// - Nakon greške Engine radi dalje; DDL je atomaran, INSERT/UPDATE se kompenziraju, a DELETE koji
-//   pukne u fazi primjene je dokumentirano ograničenje do journala u fazi 11.
+// - Nakon greške Engine radi dalje. Svaka naredba koja prođe bind završava uspješnim
+//   commitStatement() storagea ili pozivom rollbackStatement() (i kad sam commit pukne).
+// - Trajna pohrana (PersistentStorage): neuspjela naredba ne mijenja nijedan redak ni shemu;
+//   rollback journal vraća originalne stranice, a indeksi se grade ponovno skeniranjem. Ako
+//   rollback sam ne uspije, storage odbija daljnji rad dok se baza ponovno ne otvori.
+// - InMemoryStorage: begin/commit/rollback su no-op. DDL je ipak atomaran (Catalog se mijenja
+//   tek nakon uspjele izmjene storagea, koja ima jaku garanciju). INSERT/UPDATE koji puknu u
+//   fazi primjene kompenziraju se u executoru (INSERT ostavlja tombstoneove potrošenih RID-ova).
+//   DELETE koji pukne u fazi primjene ostavlja već obrisane retke obrisanima; to ograničenje
+//   postoji samo u memoriji.
+// - DDL commit točka je atomaran zapis cataloga (persistCatalog). Dok on ne uspije,
+//   rollbackStatement poništava DDL izmjenu storagea; nakon njega je DDL potvrđen.
 // - Nije thread-safe.
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -53,6 +66,28 @@ struct TableInfo {
     friend bool operator==(const TableInfo&, const TableInfo&) = default;
 };
 
+// Statistika buffer poola za .stats i UI (§9, korak 11b.4). Zrcali src/storage/pool_stats.h.
+// Javni API ne smije uključivati interne headere (vidi ugovor na vrhu ove datoteke), pa je
+// polje po polje prepisano namjerno.
+struct PoolStatsView {
+    std::size_t capacity = 0;
+    std::size_t resident = 0;
+    std::size_t maxResident = 0;
+    std::size_t dirty = 0; // broj prljavih rezidentnih frameova
+    std::uint64_t hits = 0;
+    std::uint64_t misses = 0;
+    std::uint64_t evictions = 0;
+
+    friend bool operator==(const PoolStatsView&, const PoolStatsView&) = default;
+};
+
+struct StorageStats {
+    std::optional<PoolStatsView>
+        pool; // nullopt kad storage nema buffer pool (npr. InMemoryStorage)
+
+    friend bool operator==(const StorageStats&, const StorageStats&) = default;
+};
+
 // Jedna naredba iz skripte ili višelinijskog unosa.
 struct StatementText {
     std::string text;        // bez završnog ';', bez vodećih razmaka/komentara i završnih razmaka
@@ -68,14 +103,29 @@ struct StatementText {
 // REPL: unos je dovršen kad zadnji element ima terminated == true.
 std::vector<StatementText> splitStatements(std::string_view sql, SourcePos origin = {});
 
+// Opcije trajne baze (Engine::persistent). Na razini namespacea, a ne ugniježđeno u Engine:
+// ugniježđena struktura s inicijalizatorom člana ne smije biti zadani argument metode iste klase.
+struct PersistentOptions {
+    std::size_t poolPages = 256; // kapacitet buffer poola u stranicama (najmanje 8)
+};
+
 class Engine {
   public:
     // Prazna baza u memoriji (InMemoryStorage).
     static Engine inMemory();
-    // Faza 11: ovdje dolazi tvornica trajne baze, npr. `static Engine persistent(dir)`.
 
-    // Preuzima storage (za testove i fazu 11). Preduvjet: storage je prazan (Catalog počinje
-    // prazan). storage != nullptr, inače errors::internal. Pozivatelj mora imati potpun tip.
+    // Otvara ili stvara trajnu bazu u direktoriju `dir` (korak 11c.5, §9). Redoslijed: otvaranje
+    // direktorija, zaključavanje i oporavak journala (PersistentStorage::open) -> učitavanje
+    // cataloga (nova baza: zapis početnog cataloga) -> brisanje datoteka tablica kojih nema u
+    // catalogu -> prijava tablica (stranice se čitaju tek na zahtjev) -> gradnja indeksa
+    // skeniranjem. Baca LusqlError (npr. zaključana baza, oštećen catalog, premali pool).
+    // Direktorij ostaje zaključan dok Engine živi; drugo otvaranje iste baze tada baca.
+    static Engine persistent(std::string_view dir, PersistentOptions opts = {});
+
+    // Preuzima storage (InMemoryStorage, PersistentStorage, testni dvojnici) i počinje s praznim
+    // Catalogom. Preduvjet (samo za ovaj konstruktor): storage je prazan. Postojeću trajnu bazu
+    // otvara persistent(), koji Catalog čita s diska. storage != nullptr, inače
+    // errors::internal. Pozivatelj mora imati potpun tip.
     explicit Engine(std::unique_ptr<StorageEngine> storage);
 
     ~Engine();
@@ -100,12 +150,19 @@ class Engine {
     // Shema tablice (ime se traži neovisno o velikim i malim slovima) ili UnknownTable greška.
     OrError<TableInfo> describe(std::string_view table) const;
 
+    // Statistika storagea za .stats i UI. Ne dira podatke ni Catalog. Na pomaknutom Engineu
+    // vraća prazan StorageStats (pool == nullopt), kao što tables() vraća praznu listu.
+    StorageStats storageStats() const;
+
     // Read-only pogled na Catalog (koristi ga kod s internim headerima, npr. testovi). Referenca
     // vrijedi koliko i Engine; reference na sheme iz nje poništava svaki DDL.
     // Preduvjet: Engine nije pomaknut.
     const Catalog& catalog() const noexcept;
 
   private:
+    // persistent(): Catalog dolazi s diska i odgovara sadržaju storagea.
+    Engine(std::unique_ptr<StorageEngine> storage, Catalog catalog);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

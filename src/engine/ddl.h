@@ -4,15 +4,18 @@
 // CREATE INDEX, uz jaku garanciju na razini naredbe.
 //
 // DDL je u engineu, a ne u executoru: executor (ctest executor_deps) ne smije uključiti
-// catalog/catalog.h, pa mehanički ne može promijeniti Catalog. Kompenzacija storagea, kad
-// zatreba, ionako pripada engineu (ugovor uz StorageEngine::dropIndex).
+// catalog/catalog.h, pa mehanički ne može promijeniti Catalog.
 //
-// Obrazac (svaka naredba):
-//   Catalog next = catalog;     // kopija; može baciti samo bad_alloc, ništa nije promijenjeno
-//   next.<mutator>(...);        // jaka garancija; druga linija validacije iza bindera
-//   storage.<mutator>(...);     // jedini preostali pogrešiv korak = točka bez povratka
-//   catalog = std::move(next);  // noexcept (static_assert u ddl.cpp) = commit
-// Pri bilo kojoj iznimci Catalog i storage ostaju nepromijenjeni.
+// Obrazac (svaka naredba, faza 11, korak 11c.3):
+//   Catalog next = catalog;          // kopija; može baciti samo bad_alloc
+//   next.<mutator>(...);             // jaka garancija; druga linija validacije iza bindera
+//   auto bytes = next.serialize();   // posljednji bad_alloc prije nego se storage dirne
+//   storage.<mutator>(...);          // izmjena storagea, poništiva u rollbackStatement()
+//   storage.persistCatalog(bytes);   // DDL COMMIT TOČKA (atomarna zamjena catalog.bin)
+//   catalog = std::move(next);       // noexcept (static_assert u ddl.cpp)
+// Pri bilo kojoj iznimci Catalog ostaje nepromijenjen, a storage vraća Engine::execute pozivom
+// rollbackStatement(). Engine ovdje nema catch ni kompenzaciju (razlog u ddl.cpp).
+// storage.dropIndex engine ne zove: DROP INDEX ne postoji u gramatici.
 //
 // Move-dodjela Cataloga poništava sve reference iz catalog.getTable/tables(); bound naredbe
 // drže snimke shema po vrijednosti, pa to njih ne pogađa.
@@ -31,7 +34,8 @@ bool isDdl(bound::BoundStmtKind k) noexcept;
 // Provjeru id-a imaju DROP TABLE, ALTER ADD COLUMN i CREATE INDEX, pa zastarjeli DROP nakon
 // DROP + CREATE iste tablice ne briše novu tablicu ("changed between bind and execute").
 // Engine::execute ionako veže pri svakom pozivu i ne kešira planove; ovo je obrana u dubinu.
-// DROP TABLE IF EXISTS nad nepostojećom tablicom (exists = false) je no-op bez poziva storagea.
+// DROP TABLE IF EXISTS nad nepostojećom tablicom (exists = false) je no-op bez poziva storagea
+// (ni persistCatalog).
 void executeDdl(const bound::BoundStatement& s, Catalog& catalog, StorageEngine& storage);
 
 } // namespace lusql::engine

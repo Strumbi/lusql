@@ -4,6 +4,7 @@
 // - Storage je jedino mjesto koje mijenja retke.
 // - Sve greške su errors::internal("storage: ...") i imaju jaku garanciju: prvo provjera, tek onda
 // izmjena.
+// - poolStats() je opcionalna statistika buffer poola (nullopt kad storage nema pool).
 // - InMemoryStorage jaku garanciju drži i za bad_alloc: insert/update najprije dodaju nove ključeve
 //   (alocira, uz poništenje bez alokacije), a stare brišu tek potom; Index::remove postojećeg para
 //   ne alocira i ne baca.
@@ -13,7 +14,9 @@
 #include "common/rid.h"
 #include "lusql/type.h"
 #include "lusql/value.h"
+#include "storage/pool_stats.h"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -110,13 +113,41 @@ class StorageEngine {
     // - "storage: column I out of range in table N"
     virtual void createIndex(TableId id, std::string name, std::size_t column, IndexKind kind) = 0;
 
-    // Uklanja indeks (i kompenzacija u engineu ako korak u Catalogu ne uspije). Baca internal:
+    // Uklanja indeks. Nakon koraka 11c.3 engine ga više ne zove za poništavanje DDL-a (to radi
+    // rollbackStatement); metoda ostaje dio sučelja. Baca internal:
     // - "storage: unknown index NAME in table N"
     virtual void dropIndex(TableId id, std::string_view name) = 0;
 
     // Read-only pristup za IndexScan. Referenca vrijedi do dropIndex/dropTable te tablice;
     // pozivatelj odmah kopira rezultat lookup/range (vector<RID>). Baca internal kao dropIndex.
     virtual const Index& index(TableId id, std::string_view name) = 0;
+
+    // Statistika buffer poola za .stats. Zadano nullopt (storage bez poola, npr. InMemoryStorage);
+    // PersistentStorage (11c) vraća BufferPool::stats(). Ne baca i ne mijenja stanje.
+    virtual std::optional<PoolStats> poolStats() const { return std::nullopt; }
+
+    // Granice naredbe (korak 11c.2). Zadano su no-op (InMemoryStorage i testni dvojnici).
+    // - beginStatement(): najavljuje početak naredbe; PersistentStorage od tada journalira
+    //   originalne stranice prije prve izmjene.
+    // - commitStatement(): COMMIT TOČKA. Nakon uspješnog povratka izmjene naredbe su trajne
+    //   (flush + fsync, pa brisanje journala). Može baciti; tada naredba nije potvrđena
+    //   i pozivatelj zove rollbackStatement().
+    // - rollbackStatement(): noexcept; vraća stanje (stranice, veličine datoteka) na početak
+    //   naredbe. Smije se zvati i kad commitStatement nije uspio, i bez prethodnog begina.
+    // - DDL (createTable, dropTable, addColumn, createIndex) poništava rollbackStatement(), i to
+    //   samo dok persistCatalog() nije uspio u toj naredbi. Poništavanje DDL-a zato živi na
+    //   jednom mjestu (ovdje), a ne kao kompenzacija u engineu. InMemoryStorage ga ne treba:
+    //   njegov persistCatalog je no-op koji ne može pasti.
+    virtual void beginStatement() {}
+    virtual void commitStatement() {}
+    virtual void rollbackStatement() noexcept {}
+
+    // DDL commit točka. Zadano no-op (InMemoryStorage, dvojnici). PersistentStorage atomarno
+    // zamjenjuje catalog.bin. Nakon uspjeha su DDL izmjene naredbe potvrđene: rollbackStatement
+    // ih više ne poništava, a commitStatement za tu naredbu ne baca. Ako baci, DDL izmjene
+    // naredbe još nisu potvrđene i pozivatelj zove rollbackStatement(). Ne miješati s DML-om
+    // iste naredbe.
+    virtual void persistCatalog(const std::vector<std::uint8_t>& bytes) { (void)bytes; }
 
   protected:
     StorageEngine() = default;

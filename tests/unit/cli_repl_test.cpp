@@ -9,6 +9,7 @@
 #include "cli/format.h"
 #include "cli/repl.h"
 #include "engine_test_util.h"
+#include "stats_storage.h"
 
 using namespace lusql;
 using namespace lusql::cli;
@@ -55,6 +56,50 @@ TEST(CliRepl, HelpListsAllMetaCommands) {
     for (const char* c : {".help", ".tables", ".schema", ".plan", ".exit"}) {
         EXPECT_NE(helpText().find(c), std::string::npos) << c;
     }
+}
+
+// Doslovna usporedba: helpText() sam sebe ne smije potvrđivati (inače se .help tiho mijenja).
+TEST(CliRepl, HelpTextIsLockedVerbatim) {
+    const std::string expected = "Commands:\n"
+                                 "  .help             show this help\n"
+                                 "  .tables           list tables\n"
+                                 "  .schema <table>   show columns, types and indexes of a table\n"
+                                 "  .plan <sql>       show the execution plan of a statement\n"
+                                 "  .stats            show buffer pool statistics\n"
+                                 "  .exit             quit\n"
+                                 "SQL statements end with ';' and may span several lines.\n";
+    EXPECT_EQ(helpText(), expected);
+    Engine e = Engine::inMemory();
+    EXPECT_EQ(replBody(e, ".help\n"), expected);
+}
+
+// Korak 11b.4: .stats.
+TEST(CliRepl, StatsInMemoryHasNoPool) {
+    Engine e = Engine::inMemory();
+    EXPECT_EQ(replBody(e, ".stats\n"), "stats: in-memory storage (no buffer pool)\n");
+    EXPECT_EQ(replBody(e, "  .stats  \n"), "stats: in-memory storage (no buffer pool)\n");
+}
+
+TEST(CliRepl, StatsWithPoolPrintsFourLines) {
+    Engine e(std::make_unique<StatsStorage>(knownPoolStats()));
+    EXPECT_EQ(replBody(e, ".stats\n"), "buffer pool: 8 pages, resident 3, max resident 5\n"
+                                       "hits: 10\n"
+                                       "misses: 4\n"
+                                       "evictions: 2\n");
+}
+
+TEST(CliRepl, StatsWithPoolIsRepeatableAndLeavesDataAlone) {
+    Engine e(std::make_unique<StatsStorage>(knownPoolStats()));
+    const std::string once = replBody(e, ".stats\n");
+    EXPECT_EQ(replBody(e, ".stats\n.stats\n"), once + once);
+    EXPECT_EQ(replBody(e, ".tables\n"), "(no tables)\n");
+}
+
+TEST(CliRepl, StatsRejectsArguments) {
+    Engine e = Engine::inMemory();
+    EXPECT_EQ(replBody(e, ".stats x\n"), "error: usage: .stats\n");
+    Engine p(std::make_unique<StatsStorage>(knownPoolStats()));
+    EXPECT_EQ(replBody(p, ".stats x y\n"), "error: usage: .stats\n");
 }
 
 TEST(CliRepl, StatementResultsAreFormatted) {
@@ -312,6 +357,14 @@ TEST(CliScript, DoesNotKnowMetaCommands) {
     std::ostringstream out;
     EXPECT_EQ(runScript(e, ".tables\n", out), 1);
     EXPECT_NE(out.str().find("error: parse error"), std::string::npos) << out.str();
+}
+
+TEST(CliScript, StatsIsNotAMetaCommandInScriptMode) {
+    Engine e(std::make_unique<StatsStorage>(knownPoolStats()));
+    std::ostringstream out;
+    EXPECT_EQ(runScript(e, ".stats\n", out), 1);
+    EXPECT_NE(out.str().find("error: parse error"), std::string::npos) << out.str();
+    EXPECT_EQ(out.str().find("buffer pool"), std::string::npos) << out.str();
 }
 
 TEST(CliScript, SameOutputAsReplForTheSameStatements) {

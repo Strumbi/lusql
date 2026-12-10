@@ -12,8 +12,10 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -72,9 +74,18 @@ struct Event {
 
 class CountingStorage : public StorageEngine {
   public:
-    CountingStorage() = default;
+    // Zadano: dekorator nad InMemoryStorage.
+    CountingStorage()
+        : own_(std::make_unique<InMemoryStorage>()), inner_(*own_),
+          memory_(static_cast<InMemoryStorage*>(own_.get())) {}
 
-    // --- StorageEngine (svih 12) ---
+    // Korak 11c.6: dekorator nad bilo kojim storageom (npr. PersistentStorage iz
+    // storage_factory.h), da se testovi atomarnosti DML-a vrte nad oba storagea. inner() tada nije
+    // dostupan (baca), a testovi koriste storage().
+    explicit CountingStorage(std::unique_ptr<StorageEngine> inner)
+        : own_(std::move(inner)), inner_(*own_) {}
+
+    // --- StorageEngine (svih 12 brojanih metoda) ---
     void createTable(TableId id, std::vector<Type> types) override {
         hit(Op::CreateTable);
         inner_.createTable(id, std::move(types));
@@ -152,7 +163,26 @@ class CountingStorage : public StorageEngine {
         counts_.fill(0);
         log_.clear();
     }
-    InMemoryStorage& inner() { return inner_; }
+    // Granice naredbe i katalog se samo prosljeđuju (ne broje se i ne bacaju), da dekorator nad
+    // PersistentStorageom ne proguta commit točku.
+    std::optional<PoolStats> poolStats() const override { return inner_.poolStats(); }
+    void beginStatement() override { inner_.beginStatement(); }
+    void commitStatement() override { inner_.commitStatement(); }
+    void rollbackStatement() noexcept override { inner_.rollbackStatement(); }
+    void persistCatalog(const std::vector<std::uint8_t>& bytes) override {
+        inner_.persistCatalog(bytes);
+    }
+
+    // Samo kad je dekorator nad InMemoryStorage (zadani konstruktor); inače baca.
+    InMemoryStorage& inner() {
+        if (memory_ == nullptr) {
+            throw std::logic_error(
+                "CountingStorage::inner(): inner storage is not InMemoryStorage");
+        }
+        return *memory_;
+    }
+    // Omotani storage bez obzira na vrstu.
+    StorageEngine& storage() { return inner_; }
 
     // Dokaz validate-then-apply: nijedno pisanje ne prethodi zadnjem čitanju.
     // Vraća true ako su u dnevniku sva čitanja prije prvog pisanja.
@@ -224,7 +254,9 @@ class CountingStorage : public StorageEngine {
         std::unique_ptr<RowIterator> it_;
     };
 
-    InMemoryStorage inner_;
+    std::unique_ptr<StorageEngine> own_;
+    StorageEngine& inner_;
+    InMemoryStorage* memory_ = nullptr;
     std::array<std::size_t, static_cast<std::size_t>(Op::kCount)> counts_{};
     std::vector<Event> log_;
 };
@@ -233,6 +265,8 @@ class CountingStorage : public StorageEngine {
 class FailingStorage final : public CountingStorage {
   public:
     FailingStorage() = default;
+    explicit FailingStorage(std::unique_ptr<StorageEngine> inner)
+        : CountingStorage(std::move(inner)) {}
 
     void arm(Op op, std::size_t n) {
         op_ = op;

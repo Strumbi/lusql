@@ -6,13 +6,17 @@
 // redom; plan drži `const BoundExpr*` u bound naredbu, pa mora umrijeti prvi. Ništa od toga se
 // ne sprema u Impl: to je cijelo jamstvo "nema keša planova" (PLAN 8.6).
 //
-// Faza 11: granica naredbe (journal begin/commit/rollback) i zapis cataloga nakon DDL-a dolaze
-// u run(), jedino mjesto koje grana po vrsti naredbe.
+// Faza 11: granica naredbe (begin/commit/rollback) je u execute(). DDL commit točka je zapis
+// cataloga (storage.persistCatalog u ddl.cpp), prije commitStatement(). Pokretanje trajne
+// baze (11c.5) je u Engine::persistent().
 
 #include <cstddef>
+#include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -35,6 +39,8 @@
 #include "sql/parser.h"
 #include "sql/script.h"
 #include "storage/in_memory_storage.h"
+#include "storage/persistent_storage.h"
+#include "storage/pool_stats.h"
 #include "storage/storage_engine.h"
 
 namespace lusql {
@@ -181,6 +187,68 @@ TableInfo toTableInfo(const TableSchema& t) {
     return info;
 }
 
+// Nova baza: početni (prazan) catalog ide istim okvirom kao DDL — begin -> persistCatalog
+// (atomarni tmp -> fsync -> rename, commit točka) -> commit. Ako bilo što pukne, rollback i
+// greška izlazi iz persistent(); catalog.bin tada ili ne postoji ili je cijel (rename je
+// atomaran), pa je ponovno otvaranje opet "nova baza".
+void writeInitialCatalog(StorageEngine& storage, const Catalog& catalog) {
+    const std::vector<std::uint8_t> bytes = catalog.serialize();
+    try {
+        storage.beginStatement();
+        storage.persistCatalog(bytes);
+        storage.commitStatement();
+    } catch (...) {
+        storage.rollbackStatement();
+        throw;
+    }
+}
+
+// Koraci 3.-5. pokretanja trajne baze (§9):
+// 3. removeOrphans: .tbl datoteke čijeg id-a nema u catalogu (pad između commita DROP TABLE i
+//    unlinka, ili između stvaranja datoteke i zapisa cataloga za CREATE TABLE). Nakon oporavka
+//    journala i deserijalizacije, a prije attachTable.
+// 4. attachTable: samo pageCount i live_rows; stranice se čitaju na zahtjev kroz buffer pool.
+// 5. createIndex za svaki IndexDef: indeksi se ne spremaju na disk nego grade skeniranjem.
+//    Gradnja je DDL izmjena storagea, pa ide unutar begin/commit; commit bez persistCatalog je
+//    ovdje ispravan jer catalog na disku indekse već sadrži. Tako storage nakon pokretanja nema
+//    zaostalih zapisa poništavanja.
+void attachTables(PersistentStorage& storage, const Catalog& catalog) {
+    const std::vector<const TableSchema*> schemas = catalog.tables();
+    std::vector<TableId> keep;
+    keep.reserve(schemas.size());
+    for (const TableSchema* t : schemas) {
+        keep.push_back(t->id);
+    }
+    storage.removeOrphans(keep);
+
+    for (const TableSchema* t : schemas) {
+        std::vector<Type> types;
+        types.reserve(t->columns.size());
+        for (const ColumnDef& c : t->columns) {
+            types.push_back(c.type);
+        }
+        storage.attachTable(t->id, std::move(types));
+    }
+
+    try {
+        storage.beginStatement();
+        for (const TableSchema* t : schemas) {
+            for (const IndexDef& def : t->indexes) {
+                const std::optional<std::size_t> column = t->columnIndex(def.column);
+                if (!column) {
+                    // deserialize provjerava ovu invarijantu, pa je ovo nedostižno.
+                    throw errors::internal("engine: index column missing from table schema");
+                }
+                storage.createIndex(t->id, def.name, *column, def.kind);
+            }
+        }
+        storage.commitStatement();
+    } catch (...) {
+        storage.rollbackStatement();
+        throw;
+    }
+}
+
 } // namespace
 
 std::vector<StatementText> splitStatements(std::string_view sql, SourcePos origin) {
@@ -197,11 +265,42 @@ Engine Engine::inMemory() {
     return Engine(std::make_unique<InMemoryStorage>());
 }
 
+Engine Engine::persistent(std::string_view dir, PersistentOptions opts) {
+    // 1. openOrCreate, flock, removeStaleTmp, čitanje catalog.bin, Journal::replay. Nakon ovoga
+    //    su stranice na disku konzistentne (zaostala naredba je poništena), a nitko ih još nije
+    //    čitao.
+    std::unique_ptr<PersistentStorage> storage =
+        PersistentStorage::open(std::filesystem::path(dir), opts.poolPages);
+
+    // 2. Catalog. Nova baza (nema catalog.bin, a open() je provjerio da nema ni .tbl ni
+    //    journala) dobiva prazan catalog zapisan na disk, pa je sljedeće otvaranje "postojeća
+    //    baza" i za nju vrijedi provjera "catalog.bin nedostaje, a postoje datoteke tablica".
+    Catalog catalog;
+    if (const std::optional<std::vector<std::uint8_t>>& bytes = storage->catalogBytes()) {
+        catalog = Catalog::deserialize(*bytes);
+    } else {
+        writeInitialCatalog(*storage, catalog);
+    }
+
+    // 3.-5. siročad, prijava tablica, indeksi.
+    attachTables(*storage, catalog);
+    return Engine(std::move(storage), std::move(catalog));
+}
+
 Engine::Engine(std::unique_ptr<StorageEngine> storage) : impl_(std::make_unique<Impl>()) {
     if (storage == nullptr) {
         throw errors::internal("engine: null storage");
     }
     impl_->storage = std::move(storage);
+}
+
+Engine::Engine(std::unique_ptr<StorageEngine> storage, Catalog catalog)
+    : impl_(std::make_unique<Impl>()) {
+    if (storage == nullptr) {
+        throw errors::internal("engine: null storage");
+    }
+    impl_->storage = std::move(storage);
+    impl_->catalog = std::move(catalog);
 }
 
 Engine::~Engine() = default;
@@ -216,7 +315,22 @@ Result Engine::execute(std::string_view sql, SourcePos origin) {
         const ast::StmtPtr ast = parseStatement(sql, origin);
         const bound::BoundStmtPtr stmt = analyzer::Binder(impl_->catalog).bind(*ast);
         // Do ovdje storage nije dotaknut: sve semantičke greške su već bačene.
-        return run(*stmt, impl_->catalog, *impl_->storage);
+        // Granica naredbe (11c.2): beginStatement() i commitStatement() su unutar try-a, pa
+        // neuspjeh bilo kojeg od njih (ili run()) vodi u rollbackStatement() — ugovor iz
+        // storage_engine.h dopušta rollback i bez uspjelog begina i nakon neuspjelog commita.
+        // Svaka naredba koja je došla do storagea završava commitom ili rollbackom.
+        // Plan i operatori su lokalni u run(), pa su uništeni (pinovi otpušteni) prije nego
+        // catch pokrene rollback.
+        StorageEngine& storage = *impl_->storage;
+        try {
+            storage.beginStatement();
+            Result r = run(*stmt, impl_->catalog, storage);
+            storage.commitStatement();
+            return r;
+        } catch (...) {
+            storage.rollbackStatement();
+            throw; // vanjski catch pretvara u Error
+        }
     } catch (...) {
         return currentError();
     }
@@ -255,6 +369,25 @@ OrError<TableInfo> Engine::describe(std::string_view table) const {
     } catch (...) {
         return currentError();
     }
+}
+
+StorageStats Engine::storageStats() const {
+    if (!impl_) {
+        return {};
+    }
+    const std::optional<PoolStats> p = impl_->storage->poolStats();
+    if (!p) {
+        return {};
+    }
+    return StorageStats{PoolStatsView{
+        .capacity = p->capacity,
+        .resident = p->resident,
+        .maxResident = p->maxResident,
+        .dirty = p->dirty,
+        .hits = p->hits,
+        .misses = p->misses,
+        .evictions = p->evictions,
+    }};
 }
 
 const Catalog& Engine::catalog() const noexcept {

@@ -244,35 +244,35 @@ lusql/
 
 ### 11a. Format na disku
 
-- [ ] 1. Direktorij baze: `catalog.bin`, jedna datoteka po tablici `<table_id>.tbl`, `journal` (privremeno).
-- [ ] 2. **Slotted page** (4 KiB): header (`page_id`, `slot_count`, `free_space_ptr`), niz slotova (`offset`, `length`, `flags: deleted|forwarded`), zapisi rastu od kraja stranice.
-- [ ] 3. Kodiranje reda: `col_count` + null bitmapa + vrijednosti (int64 fiksno, string = len + bajtovi, bool 1 bajt). `col_count` omogućuje `ADD COLUMN` bez prepisivanja — kraći red → NULL.
-- [ ] 4. `UPDATE` koji ne stane na mjesto: zapis se seli na drugu stranicu, a originalni slot postaje **forward pointer** → RID ostaje stabilan.
-- [ ] 5. Red veći od stranice → jasna greška (dokumentirano ograničenje).
+- [x] 1. Direktorij baze: `catalog.bin`, jedna datoteka po tablici `<table_id>.tbl`, `journal` (privremeno).
+- [x] 2. **Slotted page** (4 KiB): header (`page_id`, `slot_count`, `free_space_ptr`), niz slotova (`offset`, `length`, `flags: deleted|forwarded`), zapisi rastu od kraja stranice.
+- [x] 3. Kodiranje reda: `col_count` + null bitmapa + vrijednosti (int64 fiksno, string = len + bajtovi, bool 1 bajt). `col_count` omogućuje `ADD COLUMN` bez prepisivanja — kraći red → NULL.
+- [x] 4. `UPDATE` koji ne stane na mjesto: zapis se seli na drugu stranicu, a originalni slot postaje **forward pointer** → RID ostaje stabilan.
+- [x] 5. Red veći od stranice → jasna greška (dokumentirano ograničenje).
 
 ### 11b. Pager i buffer pool
 
-- [ ] 1. `Pager`: čita/piše stranicu po `(file, page_id)` (`pread/pwrite`), alocira nove stranice.
-- [ ] 2. `BufferPool(capacity)`: `fetch(page) -> PageHandle` (pin), `unpin(dirty)`, LRU lista (`std::list` + `unordered_map`), izbacivanje samo nepinanih stranica, prljava se zapisuje prije izbacivanja.
-- [ ] 3. Invarijanta: broj stranica u memoriji **nikad** > `capacity` (assert + test).
-- [ ] 4. Brojači: `hits`, `misses`, `evictions` — izloženi preko `.stats` meta-naredbe.
-- [ ] 5. Scan iterator drži pinanu samo trenutnu stranicu → rad s podacima većima od memorije.
+- [x] 1. `Pager`: čita/piše stranicu po `(file, page_id)` (`pread/pwrite`), alocira nove stranice.
+- [x] 2. `BufferPool(capacity)`: `fetch(page) -> PageHandle` (pin), `unpin(dirty)`, LRU lista (`std::list` + `unordered_map`), izbacivanje samo nepinanih stranica, prljava se zapisuje prije izbacivanja.
+- [x] 3. Invarijanta: broj stranica u memoriji **nikad** > `capacity` (assert + test).
+- [x] 4. Brojači: `hits`, `misses`, `evictions` — izloženi preko `.stats` meta-naredbe.
+- [x] 5. Scan iterator drži pinanu samo trenutnu stranicu → rad s podacima većima od memorije.
 
 ### 11c. Trajnost i oporavak
 
-- [ ] 1. **Catalog**: zapis u `catalog.tmp` → `fsync` → `rename` na `catalog.bin` → `fsync` direktorija (atomarna zamjena). Piše se pri kreiranju baze i nakon svake DDL naredbe.
-- [ ] 2. **Rollback journal** po naredbi:
+- [x] 1. **Catalog**: zapis u `catalog.tmp` → `fsync` → `rename` na `catalog.bin` → `fsync` direktorija (atomarna zamjena). Piše se pri kreiranju baze i nakon svake DDL naredbe.
+- [x] 2. **Rollback journal** po naredbi:
    - prije prve izmjene stranice u naredbi, originalna stranica se dopisuje u `journal` (+ `fsync`);
    - na kraju naredbe: flush prljavih stranica + `fsync` datoteka → brisanje journala (= commit);
    - pri pokretanju: ako `journal` postoji → vrati originalne stranice (naredba se poništava) i obriši journal.
-- [ ] 3. Redoslijed DDL-a koji osigurava konzistentnost pri killu:
+- [x] 3. Redoslijed DDL-a koji osigurava konzistentnost pri killu:
    - `CREATE TABLE`: prvo catalog, datoteka tablice se stvara lijeno;
    - `DROP TABLE`: prvo catalog, zatim brisanje datoteke; pri pokretanju se brišu "siroče" datoteke koje nisu u catalogu;
    - `ADD COLUMN`: samo catalog (redovi se ne diraju zbog `col_count`);
    - `CREATE INDEX`: samo catalog (indeksi se ne spremaju).
-- [ ] 4. Odabrani način: **write-through na kraju naredbe** (dokumentirati u `ARHITEKTURA.md`); eksplicitni flush pri zatvaranju i nakon DDL-a.
-- [ ] 5. Pokretanje: **učitaj catalog → oporavi journal → otvori stranice na zahtjev → izgradi indekse** skeniranjem.
-- [ ] 6. `PersistentStorage` implementira isto `StorageEngine` sučelje — ostatak enginea se ne mijenja (cijeli test suite se pokreće nad oba storagea, parametrizirani testovi).
+- [x] 4. Odabrani način: **write-through na kraju naredbe** (dokumentirati u `ARHITEKTURA.md`); eksplicitni flush pri zatvaranju i nakon DDL-a.
+- [x] 5. Pokretanje: **učitaj catalog → oporavi journal → otvori stranice na zahtjev → izgradi indekse** skeniranjem.
+- [x] 6. `PersistentStorage` implementira isto `StorageEngine` sučelje — ostatak enginea se ne mijenja (cijeli test suite se pokreće nad oba storagea, parametrizirani testovi).
 
 **Testovi (§15):**
 - restart nakon čistog gašenja → shema i podaci netaknuti;

@@ -25,12 +25,21 @@ add_executable(lusql_tests
   unit/catalog_test.cpp
   unit/catalog_validation_test.cpp
   unit/compare_test.cpp
+  unit/db_dir_atomic_test.cpp
+  unit/db_dir_test.cpp
   unit/ddl_test.cpp
   unit/dml_atomicity_test.cpp
   unit/dml_test.cpp
   unit/engine_errors_test.cpp
   unit/engine_explain_test.cpp
   unit/engine_meta_test.cpp
+  unit/engine_persistent_ddl_test.cpp
+  unit/engine_persistent_open_test.cpp
+  unit/persistent_open_test.cpp
+  unit/engine_statement_boundary_test.cpp
+  unit/engine_storage_stats_test.cpp
+  unit/journal_test.cpp
+  unit/persistent_storage_test.cpp
   unit/engine_no_cache_test.cpp
   unit/engine_test.cpp
   unit/error_test.cpp
@@ -43,23 +52,32 @@ add_executable(lusql_tests
   unit/plan_printer_test.cpp
   unit/select_test.cpp
   unit/btree_index_test.cpp
+  unit/buffer_pool_test.cpp
   unit/hash_index_test.cpp
   unit/value_key_test.cpp
   unit/ident_test.cpp
   unit/in_memory_storage_test.cpp
   unit/index_property_test.cpp
+  unit/page_format_test.cpp
+  unit/pager_test.cpp
   unit/parser_test.cpp
   unit/pipeline_e2e_test.cpp
+  unit/pool_page_source_test.cpp
   unit/rid_test.cpp
+  unit/row_codec_test.cpp
   unit/schema_test.cpp
   unit/script_test.cpp
   unit/smoke_test.cpp
+  unit/storage_contract_test.cpp
   unit/storage_engine_test.cpp
   unit/storage_index_test.cpp
+  unit/table_heap_test.cpp
   unit/tokenizer_test.cpp
   unit/tri_test.cpp
   unit/type_test.cpp
   unit/value_test.cpp
+  persistence/big_data_test.cpp
+  persistence/crash_test.cpp
 )
 target_include_directories(lusql_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(lusql_tests PRIVATE lusql::cli lusql::core lusql::warnings GTest::gtest_main)
@@ -73,6 +91,17 @@ set(LUSQL_GOLDEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/golden)
 add_dependencies(lusql_tests lusql)  # ctest zahtijeva izgradjenu lusql binarku
 add_test(NAME golden
   COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR})
+# Korak 11c.6: iste skripte i ISTE .out datoteke nad trajnom pohranom (--db <temp> --pool 16).
+# Svaka razlika izlaza je nalaz (razlika ponašanja storagea); .out se ne mijenja.
+add_test(NAME golden_persistent
+  COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR} --persistent)
+# Korak 11c.6: rad pod `ulimit -v` uz --pool 16 i 50x više podataka. Skripta se sama preskače
+# (izlaz 77 -> ctest "Skipped") osim na Linuxu uz LUSQL_SANITIZE=OFF: ASan rezervira golem
+# virtualni prostor, a RLIMIT_AS se na macOS-u ne provodi. Vidi zaglavlje ulimit_test.sh.
+add_test(NAME ulimit_pool
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/persistence/ulimit_test.sh $<TARGET_FILE:lusql>
+          ${LUSQL_SANITIZE} ${CMAKE_SYSTEM_NAME})
+set_tests_properties(ulimit_pool PROPERTIES SKIP_RETURN_CODE 77)
 # Faza 10 (10.6): izlazni kodovi binarke (0 / 1 / 2) i --db.
 add_test(NAME cli_exit_codes
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli_exit_codes.sh $<TARGET_FILE:lusql>)
@@ -177,7 +206,7 @@ set_tests_properties(planner_deps_selftest PROPERTIES
 # scan.h, eval.h, build.h), planner/slot_layout.h, analyzer/scope.h, bound_printer.h,
 # sql/tokenizer.h, sql/token.h, cli/ i ui/. (Faza 11 svjesno dodaje storage/persistent_storage.h.)
 set(LUSQL_ENGINE_ALLOWED
-  "analyzer/binder.h|analyzer/bound.h|catalog/catalog.h|catalog/schema.h|storage/storage_engine.h|storage/in_memory_storage.h|planner/planner.h|planner/plan.h|planner/plan_printer.h|executor/select.h|executor/dml.h|sql/parser.h|sql/script.h|sql/ast.h")
+  "analyzer/binder.h|analyzer/bound.h|catalog/catalog.h|catalog/schema.h|storage/storage_engine.h|storage/pool_stats.h|storage/in_memory_storage.h|storage/persistent_storage.h|planner/planner.h|planner/plan.h|planner/plan_printer.h|executor/select.h|executor/dml.h|sql/parser.h|sql/script.h|sql/ast.h")
 add_test(NAME engine_deps
   COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/engine
           -DMODULE=engine

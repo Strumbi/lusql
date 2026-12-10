@@ -1,6 +1,6 @@
 // Property test (zahtjev §8/§15): upit preko indeksa == upit preko punog scana, nakon
 // nasumičnih mutacija. Referenca se gradi isključivo iz scan() + compare(), nikad iz indeksa.
-#include "storage/in_memory_storage.h"
+#include "storage_factory.h"
 
 #include "common/compare.h"
 #include "common/tri.h"
@@ -63,7 +63,7 @@ std::vector<Value> domain(Type t) {
     return {};
 }
 
-std::vector<std::pair<RID, Row>> scanAll(InMemoryStorage& s) {
+std::vector<std::pair<RID, Row>> scanAll(StorageEngine& s) {
     std::vector<std::pair<RID, Row>> out;
     auto it = s.scan(kT);
     while (auto x = it->next())
@@ -83,7 +83,7 @@ std::vector<RID> sorted(std::vector<RID> v) {
     return v;
 }
 
-void verify(InMemoryStorage& s, const std::vector<Type>& types, const std::vector<Idx>& idxs) {
+void verify(StorageEngine& s, const std::vector<Type>& types, const std::vector<Idx>& idxs) {
     const auto rows = scanAll(s);
     for (const Idx& ix : idxs) {
         SCOPED_TRACE("index " + ix.name);
@@ -138,10 +138,13 @@ void verify(InMemoryStorage& s, const std::vector<Type>& types, const std::vecto
     }
 }
 
-void runSeed(unsigned seed) {
-    SCOPED_TRACE("seed " + std::to_string(seed));
+void runSeed(unsigned seed, testutil::StorageKind kind) {
+    SCOPED_TRACE("seed " + std::to_string(seed) + " " + testutil::kindName(kind));
     std::mt19937 g(seed);
-    InMemoryStorage s;
+    testutil::TempDir dir; // prije storagea: uništava se zadnji
+    std::unique_ptr<StorageEngine> owned = testutil::makeStorage(kind, dir);
+    StorageEngine& s = *owned;
+    s.beginStatement();
     std::vector<Type> types{Type::Integer, Type::Text, Type::Double, Type::Boolean};
     s.createTable(kT, types);
 
@@ -189,6 +192,9 @@ void runSeed(unsigned seed) {
             live.erase(live.begin() + static_cast<std::ptrdiff_t>(i));
         }
         if (step % 50 == 0) {
+            // Kraj "naredbe": Persistent radi write-through + journal; Memory je no-op.
+            s.commitStatement();
+            s.beginStatement();
             verify(s, types, idxs);
             if (::testing::Test::HasFatalFailure())
                 return;
@@ -202,14 +208,21 @@ void runSeed(unsigned seed) {
     EXPECT_EQ(scanAll(s).size(), live.size());
 }
 
-TEST(IndexProperty, Seed1) {
-    runSeed(1);
+// Korak 11c.6: ista tri sjemena nad InMemoryStorage i PersistentStorage (pool 16).
+class IndexProperty : public ::testing::TestWithParam<testutil::StorageKind> {};
+INSTANTIATE_TEST_SUITE_P(Storages, IndexProperty,
+                         ::testing::Values(testutil::StorageKind::Memory,
+                                           testutil::StorageKind::Persistent),
+                         testutil::StorageKindName{});
+
+TEST_P(IndexProperty, Seed1) {
+    runSeed(1, GetParam());
 }
-TEST(IndexProperty, Seed42) {
-    runSeed(42);
+TEST_P(IndexProperty, Seed42) {
+    runSeed(42, GetParam());
 }
-TEST(IndexProperty, Seed1337) {
-    runSeed(1337);
+TEST_P(IndexProperty, Seed1337) {
+    runSeed(1337, GetParam());
 }
 
 } // namespace

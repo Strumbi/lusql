@@ -24,7 +24,10 @@ jobs:
   build:
     name: ${{ matrix.name }} (${{ matrix.build_type }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # macOS runneri gotovo sve vrijeme troše na prevođenje instrumentiranog
+    # (ASan/UBSan) test binarija, ne na testove. Granica od 30 min postavljena je
+    # kad je projekt bio znatno manji. Podizanje je svjesno, a ne skrivanje sporog testa.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

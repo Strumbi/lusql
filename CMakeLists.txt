@@ -73,6 +73,17 @@ add_library(lusql_core STATIC
   src/catalog/catalog_io.cpp
   src/catalog/schema.cpp
   src/storage/in_memory_storage.cpp
+  src/storage/db_dir.cpp
+  src/storage/fault.cpp
+  src/storage/page_format.cpp
+  src/storage/row_codec.cpp
+  src/storage/table_heap.cpp
+  src/storage/pager.cpp
+  src/storage/buffer_pool.cpp
+  src/storage/pool_page_source.cpp
+  src/storage/storage_contract.cpp
+  src/storage/journal.cpp
+  src/storage/persistent_storage.cpp
   src/index/value_key.cpp
   src/index/hash_index.cpp
   src/index/btree_index.cpp

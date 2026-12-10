@@ -1,5 +1,7 @@
 #include <unistd.h>
 
+#include <charconv>
+#include <cstddef>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -7,24 +9,29 @@
 
 #include "cli/repl.h"
 #include "lusql/engine.h"
+#include "lusql/error.h"
 
 namespace {
 
 void usage(std::ostream& os) {
-    os << "usage: lusql [--db <dir>] [<script.sql>]\n"
-          "  no arguments   interactive REPL\n"
-          "  <script.sql>   execute every statement in the file\n"
-          "  --db <dir>     persistent storage (not available before phase 11)\n";
+    os << "usage: lusql [--db <dir> [--pool <pages>]] [<script.sql>]\n"
+          "  no arguments     interactive REPL (in-memory database)\n"
+          "  <script.sql>     execute every statement in the file\n"
+          "  --db <dir>       persistent database stored in <dir> (created if missing)\n"
+          "  --pool <pages>   buffer pool size in pages, at least 8 (default 256; needs --db)\n";
 }
 
 } // namespace
 
 // Izlazni kodovi: 0 = uspjeh (i kad pojedine naredbe skripte završe greškom; greške su dio
-// izlaza), 1 = greška pokretanja (nepostojeća datoteka, --db), 2 = krivi argumenti.
+// izlaza), 1 = greška pokretanja (nepostojeća datoteka, otvaranje --db), 2 = krivi argumenti (i
+// --pool).
 int main(int argc, char** argv) {
     std::string script;
     std::string dbDir;
     bool haveDb = false;
+    bool havePool = false;
+    std::size_t poolPages = 0;
     bool haveScript = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -36,6 +43,23 @@ int main(int argc, char** argv) {
             }
             dbDir = argv[++i];
             haveDb = true;
+        } else if (a == "--pool") {
+            if (i + 1 >= argc || havePool) {
+                std::cerr << "error: --pool needs exactly one argument (pages, at least 8)\n";
+                usage(std::cerr);
+                return 2;
+            }
+            std::string v = argv[++i];
+            std::size_t pages = 0;
+            const char* end = v.data() + v.size();
+            auto [p, ec] = std::from_chars(v.data(), end, pages);
+            if (v.empty() || ec != std::errc{} || p != end || pages < 8) {
+                std::cerr << "error: --pool: expected an integer >= 8, got '" << v << "'\n";
+                usage(std::cerr);
+                return 2;
+            }
+            poolPages = pages;
+            havePool = true;
         } else if (a == "-h" || a == "--help") {
             usage(std::cout);
             return 0;
@@ -53,15 +77,23 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (haveDb) {
-        // Faza 11 donosi PersistentStorage; do tada ne smijemo tiho koristiti memoriju.
-        std::cerr << "error: --db " << dbDir
-                  << ": persistent storage is not available yet (arrives in phase 11)\n";
-        return 1;
+    if (havePool && !haveDb) {
+        // Tiho ignoriranje bi sugeriralo da je postavka primljena, a in-memory baza nema pool.
+        std::cerr << "error: --pool requires --db\n";
+        usage(std::cerr);
+        return 2;
     }
 
     try {
-        lusql::Engine engine = lusql::Engine::inMemory();
+        // Engine drži zaključavanje direktorija dok živi; ovdje nastaje jedina instanca.
+        lusql::Engine engine = [&] {
+            if (!haveDb)
+                return lusql::Engine::inMemory();
+            lusql::PersistentOptions opts;
+            if (havePool)
+                opts.poolPages = poolPages;
+            return lusql::Engine::persistent(dbDir, opts);
+        }();
         if (haveScript) {
             std::ifstream f(script, std::ios::binary);
             if (!f) {
@@ -74,6 +106,10 @@ int main(int argc, char** argv) {
         }
         lusql::cli::runRepl(engine, std::cin, std::cout, isatty(STDIN_FILENO) != 0);
         return 0;
+    } catch (const lusql::LusqlError& e) {
+        // Greška pri otvaranju baze (zaključana, oštećena, premali pool, datotečni sustav).
+        std::cerr << "error: " << e.what() << '\n';
+        return 1;
     } catch (const std::exception& e) {
         std::cerr << "error: internal error: " << e.what() << '\n';
         return 1;
