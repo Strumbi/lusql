@@ -1855,3 +1855,26 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
   - **Hook stupa na snagu tek u sljedećoj sesiji**, jer se `settings.json` učitava pri pokretanju. Testovi ga pokreću izravno kao proces, pa su zeleni neovisno o tome.
   - **CI ne pokreće Python testove hookova**; pokreću se ručno.
   - `docs/AGENTI.md` ažuriran u istom koraku (opis hooka, ograničenja, popis datoteka, broj suitea).
+
+## 2026-12-10 — Faza 12, korak 12.1: Minimalni HTTP server (`lusql --serve`)
+- **Što je napravljeno:**
+  - Nove datoteke `src/ui/{json,http,server,router,console}.{h,cpp}` i nova statička biblioteka `lusql_ui` (alias `lusql::ui`, PUBLIC `lusql::core`, PRIVATE `lusql::warnings`) koja **ne linka `lusql_cli`**. Cilj `lusql` linka `lusql::cli lusql::ui lusql::core`. Bez vanjskih biblioteka, POSIX socketi, jedan thread.
+  - `src/cli/main.cpp`: zastavica `--serve [port]` (zadani port 8765; port 0 = slobodan port koji dodijeli kernel) i redak u usageu. SIGINT/SIGTERM hvata `sigaction` **bez `SA_RESTART`**, da `poll` vrati `EINTR`. Signali se postavljaju samo u `main`, nikad u biblioteci.
+  - HTTP podskup: GET i POST, HTTP/1.0 i 1.1, uvijek `Connection: close` (jedan zahtjev po konekciji). Limiti: 16 KiB za zaglavlja, 4 MiB za tijelo, I/O timeout 5 s. Statusi 400/403/404/405/411/413/431/500/501.
+  - Router ima samo `GET /` i `/index.html` (privremeni HTML; zamjenjuje ga ugrađeni `index.html` u 12.2), 404, 405 s `Allow: GET` i Host guard: bez `Host` → 400, host koji nije `127.0.0.1` ni `localhost` → 403. CSRF guard i pune rute dolaze u 12.2.
+- **Ključne odluke i zašto:**
+  - **Sluša samo na 127.0.0.1** (`INADDR_LOOPBACK`), uz `SO_REUSEADDR`. Sučelje izvršava proizvoljan SQL, pa ne smije biti dostupno s mreže.
+  - **`serveOne` čeka na `poll`, pa tek onda `accept`**: goli blokirajući `accept` ima utrku sa signalom (signal stigne prije ulaska u poziv i gašenje se ne primijeti).
+  - **SIGPIPE po socketu**: `SO_NOSIGPIPE` (macOS) odnosno `MSG_NOSIGNAL` (Linux), bez globalnog `signal(SIGPIPE, SIG_IGN)`, da biblioteka ne mijenja dispoziciju signala cijelog procesa.
+  - **`kind` u JSON grešci ovisi o statusu** (`src/ui/server.cpp`): ≥ 500 daje `"internal"`, ostalo `"request"`. Prva verzija je uvijek slala `"request"`; uhvatio ju je test `UiServer.HandlerExceptionGives500`, koji je bio crven dok kod nije ispravljen (test nije oslabljen).
+  - **`HttpServer::bindAddress()`** (`getsockname` + `inet_ntop`) dodan zbog dokazivosti: bez njega se testom nije moglo dokazati da server ne sluša na `INADDR_ANY`; provjera peer adrese je slabiji dokaz.
+  - Ugrađivanje `index.html` u binarnu datoteku **nije** dio ovog koraka.
+- **Testovi:** suite **1914 → 2008 prošlih, 0 palih** (ctest registrira 2010 unosa; 2 su disabled: `AtomicChild.Job`, `CrashChild.Job`; preskočeni su `ulimit_pool` i 9 `Kinds/IdxScan.*`). Novi suiteovi: `UiJson` (19), `UiHttp` (29), `UiUrl` (14), `UiRouter` (10, samo opseg 12.1), `UiServer` (21), nova skripta `tests/ui_serve.sh` (ctest `ui_serve`) i 7 novih provjera u `tests/cli_exit_codes.sh`. Socket testovi rade **bez `fork`a i bez threadova**: `listen(0)` → klijent se spoji preko backloga → `serveOne` obradi → čitanje do EOF-a; razlog je raniji nalaz da goli `fork()` pod ASan-om na macOS-u ubija dijete signalom 9.
+- **Poznata ograničenja:**
+  - `curl -X POST /` vraća **411**, a ne 405: curl bez tijela ne šalje `Content-Length`, a parser radi prije routera. Dosljedno je HTTP-u, ali je poruka korisniku nepotpuna.
+  - Dug upit blokira server (jedan thread, jedan korisnik — prihvaćeno).
+  - Preglednici otvaraju spekulativne konekcije koje mogu zauzeti red do I/O timeouta; ublaženo s `Connection: close` i timeoutom od 5 s.
+  - `lusql --serve 1234` tumači `1234` kao port, pa se skripta imenovana samim znamenkama ne može tako pokrenuti.
+- **Otvoreno / sljedeće:** 12.2 (CSRF guard, pune rute, serijalizacija, ugrađeni `index.html`) i 12.3. README i `docs/` ažuriraju se na kraju faze.
+- **Dopuna 12.1 — `--serve` uz `--db <dir>`:** `lusql --serve [port] --db <dir>` radi nad perzistentnom bazom. Pokriveno je automatski odjeljkom „--db + flock" u `tests/ui_serve.sh`: (1) server ispiše adresu i na `GET /` vraća `HTTP/1.1 200 OK`; (2) dok server živi, drugi proces nad istom bazom izlazi s 1 i porukom `is locked by another process` (flock iz faze 11); (3) SIGTERM daje izlaz 0; (4) nakon gašenja `lusql --db <dir>` ponovno otvara bazu (izlaz 0). Kombinacija `--serve` s `--pool` **nije provjerena**.
+- **Dopuna — `src/ui/console.{h,cpp}`:** `serveConsole(engine, port, stop, out, err)` spaja `HttpServer` i router i ispisuje adresu; ne postavlja signal handlere (to radi samo `main`), a petlja provjerava zastavicu `stop` između konekcija. Vraća 0 nakon urednog gašenja, 1 ako server ne može slušati.

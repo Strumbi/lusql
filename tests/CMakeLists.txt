@@ -75,12 +75,17 @@ add_executable(lusql_tests
   unit/tokenizer_test.cpp
   unit/tri_test.cpp
   unit/type_test.cpp
+  unit/ui_http_test.cpp
+  unit/ui_json_test.cpp
+  unit/ui_router_test.cpp
+  unit/ui_server_test.cpp
+  unit/ui_url_test.cpp
   unit/value_test.cpp
   persistence/big_data_test.cpp
   persistence/crash_test.cpp
 )
 target_include_directories(lusql_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(lusql_tests PRIVATE lusql::cli lusql::core lusql::warnings GTest::gtest_main)
+target_link_libraries(lusql_tests PRIVATE lusql::cli lusql::ui lusql::core lusql::warnings GTest::gtest_main)
 
 include(GoogleTest)
 gtest_discover_tests(lusql_tests)
@@ -105,6 +110,10 @@ set_tests_properties(ulimit_pool PROPERTIES SKIP_RETURN_CODE 77)
 # Faza 10 (10.6): izlazni kodovi binarke (0 / 1 / 2) i --db.
 add_test(NAME cli_exit_codes
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli_exit_codes.sh $<TARGET_FILE:lusql>)
+# Faza 12 (12.1): web konzola end-to-end (lusql --serve 0, /dev/tcp, SIGTERM/SIGINT, flock).
+add_test(NAME ui_serve
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/ui_serve.sh $<TARGET_FILE:lusql>)
+set_tests_properties(ui_serve PROPERTIES TIMEOUT 120)
 add_custom_target(golden
   COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR}
   DEPENDS lusql USES_TERMINAL)

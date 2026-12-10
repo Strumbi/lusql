@@ -57,6 +57,13 @@ check "--db bez vrijednosti: 2" 2 "" "--db" -- "$bin" --db
 check "vise datoteka: 2" 2 "" "only one script" -- "$bin" "$tmp/ok.sql" "$tmp/errors.sql"
 check "--help: 0, usage" 0 "usage:" "" -- "$bin" --help
 check "-h: 0, usage" 0 "usage:" "" -- "$bin" -h
+check "--help spominje --serve" 0 "--serve" "" -- "$bin" --help
+check "--serve abc.sql x.sql: 2" 2 "" "" -- "$bin" --serve abc.sql x.sql
+check "--serve 70000: 2" 2 "" "expected a port 0-65535" -- "$bin" --serve 70000
+check "--serve 99999999999999999999: 2" 2 "" "expected a port 0-65535" -- "$bin" --serve 99999999999999999999
+check "--serve 0 s.sql: 2" 2 "" "--serve cannot be combined with a script file" -- "$bin" --serve 0 "$tmp/ok.sql"
+check "--serve s.sql: 2" 2 "" "--serve cannot be combined with a script file" -- "$bin" --serve "$tmp/ok.sql"
+check "dvostruki --serve: 2" 2 "" "more than once" -- "$bin" --serve 0 --serve 0
 
 # Zakljucana baza: jedan proces drzi --db otvoren (REPL koji ceka na stdinu preko FIFO-a),
 # drugi pokusava otvoriti isti direktorij. Prvi se uvijek pospremi (trap na EXIT).

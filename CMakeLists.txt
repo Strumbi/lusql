@@ -130,8 +130,25 @@ target_link_libraries(lusql_cli
   PUBLIC  lusql::core
   PRIVATE lusql::warnings)
 
+# ---------------------------------------------------------------------------
+# lusql_ui — web konzola (faza 12): HTTP server nad POSIX socketima, bez vanjskih biblioteka
+# ---------------------------------------------------------------------------
+# Namjerno ne linka lusql_cli: UI ne smije koristiti formatter ni REPL (§11), samo javni Engine API.
+add_library(lusql_ui STATIC
+  src/ui/json.cpp
+  src/ui/http.cpp
+  src/ui/server.cpp
+  src/ui/router.cpp
+  src/ui/console.cpp
+)
+add_library(lusql::ui ALIAS lusql_ui)
+target_include_directories(lusql_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(lusql_ui
+  PUBLIC  lusql::core
+  PRIVATE lusql::warnings)
+
 add_executable(lusql src/cli/main.cpp)
-target_link_libraries(lusql PRIVATE lusql::cli lusql::core lusql::warnings)
+target_link_libraries(lusql PRIVATE lusql::cli lusql::ui lusql::core lusql::warnings)
 
 # ---------------------------------------------------------------------------
 # lusql_bench — benchmark indeksa (faza 13)
