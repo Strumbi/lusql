@@ -519,8 +519,9 @@ class CrashTest : public ::testing::Test {
             s->commitStatement();
             const auto stats = s->poolStats();
             EXPECT_TRUE(stats.has_value());
-            if (stats)
+            if (stats) {
                 EXPECT_LE(stats->maxResident, kCap) << "pool exceeded capacity during the op";
+            }
         }
         r.after = snapshotOf(ref);
         std::error_code ec;
@@ -627,12 +628,13 @@ class CrashTest : public ::testing::Test {
         // iza prvog zapisa u journal, pa journal mora postojati; AFTER točka je iza commit
         // točke (journal_.discard()), pa journala više nema. Provjera ide PRIJE snapshotOf,
         // jer snapshotOf otvaranjem oporavlja i briše journal.
-        if (expectAfter)
+        if (expectAfter) {
             ASSERT_FALSE(fs::exists(journalPath()))
                 << "journal still present: child died before the commit point, not at " << point;
-        else
+        } else {
             ASSERT_TRUE(fs::exists(journalPath()))
                 << "no journal: child died before the statement reached " << point;
+        }
         const Snapshot got = snapshotOf(db_);
         const Snapshot& want = expectAfter ? refs.after : refs.before;
         EXPECT_EQ(diff(got, want), "")
@@ -686,8 +688,9 @@ TEST_P(CrashInsertPoint, BigInsertIsAllOrNothing) {
     seedPristine(sc);
     crashAndVerify(sc, refs, GetParam().point, GetParam().after);
     // Tablica nije narasla: bez viška stranica nakon vraćanja.
-    if (!GetParam().after)
+    if (!GetParam().after) {
         EXPECT_EQ(snapshotOf(db_).tblBytes, refs.before.tblBytes);
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -1162,8 +1165,9 @@ class CrashDdl : public CrashTest {
             ASSERT_EQ(rows[i].size(), applied ? 3u : 2u);
             EXPECT_EQ(rows[i][0], kRowsA[i][0]);
             EXPECT_EQ(rows[i][1], kRowsA[i][1]);
-            if (applied)
+            if (applied) {
                 EXPECT_TRUE(isNull(rows[i][2])); // red kraći od sheme daje NULL
+            }
         }
         // .tbl se ne prepisuje: bajtovi su isti u sva tri ishoda (referenca u prvom pozivu).
         const std::string bytes = slurp(db_ / dbdir::tableFileName(a->id));

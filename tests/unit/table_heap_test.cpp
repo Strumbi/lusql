@@ -402,8 +402,9 @@ TEST(TableHeap, ScanOrderEqualsInsertionOrderAscendingByRid) {
         const std::size_t len = 20 + static_cast<std::size_t>((i * 37) % 700);
         content.push_back(tagged(len, static_cast<std::uint8_t>(i)));
         rids.push_back(h.insert(content.back()));
-        if (i > 0)
+        if (i > 0) {
             EXPECT_LT(rids[static_cast<std::size_t>(i) - 1], rids.back());
+        }
     }
     const auto all = h.scanAll();
     ASSERT_EQ(all.size(), 200u);
@@ -702,8 +703,9 @@ TEST(TableHeapProperty, RandomOpsMatchModelAndKeepPagesValid) {
             const RID probe = live[rng() % live.size()];
             ASSERT_EQ(h.heap.get(probe), model.at(probe));
         }
-        if (op % 400 == 399)
+        if (op % 400 == 399) {
             ASSERT_NO_FATAL_FAILURE(checkAll(op));
+        }
     }
     ASSERT_NO_FATAL_FAILURE(checkAll(kOps));
     EXPECT_GT(model.size(), 100u); // test je doista nešto radio

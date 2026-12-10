@@ -126,7 +126,10 @@ TEST(RowCodec, SeventeenColumnsMixedRoundTrip) {
     for (int i = 0; i < 17; ++i) {
         t.push_back(i % 2 ? Type::Text : Type::Integer);
         if (i % 3 == 0)
-            row.push_back(kNull);
+            // Zaobilaženje GCC -Wmaybe-uninitialized (lažno pozitivno, -O2, inline-an
+            // std::variant move): konstruiraj NULL na mjestu umjesto kopije kNull. Ne vraćaj na
+            // push_back(kNull).
+            row.emplace_back(Null{});
         else if (i % 2)
             row.push_back(makeText(std::string(static_cast<std::size_t>(i), 'x')));
         else

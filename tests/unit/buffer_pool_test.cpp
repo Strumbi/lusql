@@ -676,8 +676,9 @@ TEST_F(BufferPoolTest, ResidentStaysAtCapacityWhenFetchingBeyondIt) {
     for (std::uint32_t i = 0; i < 40; ++i) {
         touch(i);
         EXPECT_LE(pool_.resident(), pool_.capacity()) << i;
-        if (i + 1 >= kCap)
+        if (i + 1 >= kCap) {
             EXPECT_EQ(pool_.resident(), pool_.capacity()) << i;
+        }
     }
     EXPECT_EQ(pool_.maxResident(), pool_.capacity());
     EXPECT_LE(pool_.maxResident(), pool_.capacity());
