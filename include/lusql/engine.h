@@ -103,16 +103,29 @@ struct StatementText {
 // REPL: unos je dovršen kad zadnji element ima terminated == true.
 std::vector<StatementText> splitStatements(std::string_view sql, SourcePos origin = {});
 
+// Opcije trajne baze (Engine::persistent). Na razini namespacea, a ne ugniježđeno u Engine:
+// ugniježđena struktura s inicijalizatorom člana ne smije biti zadani argument metode iste klase.
+struct PersistentOptions {
+    std::size_t poolPages = 256; // kapacitet buffer poola u stranicama (najmanje 8)
+};
+
 class Engine {
   public:
     // Prazna baza u memoriji (InMemoryStorage).
     static Engine inMemory();
-    // Tvornica trajne baze (npr. `static Engine persistent(dir)`) još ne postoji; PersistentStorage
-    // se zasad predaje konstruktoru ispod.
 
-    // Preuzima storage (InMemoryStorage, PersistentStorage, testni dvojnici). Preduvjet: storage
-    // je prazan (Catalog počinje prazan). storage != nullptr, inače errors::internal. Pozivatelj
-    // mora imati potpun tip.
+    // Otvara ili stvara trajnu bazu u direktoriju `dir` (korak 11c.5, §9). Redoslijed: otvaranje
+    // direktorija, zaključavanje i oporavak journala (PersistentStorage::open) -> učitavanje
+    // cataloga (nova baza: zapis početnog cataloga) -> brisanje datoteka tablica kojih nema u
+    // catalogu -> prijava tablica (stranice se čitaju tek na zahtjev) -> gradnja indeksa
+    // skeniranjem. Baca LusqlError (npr. zaključana baza, oštećen catalog, premali pool).
+    // Direktorij ostaje zaključan dok Engine živi; drugo otvaranje iste baze tada baca.
+    static Engine persistent(std::string_view dir, PersistentOptions opts = {});
+
+    // Preuzima storage (InMemoryStorage, PersistentStorage, testni dvojnici) i počinje s praznim
+    // Catalogom. Preduvjet (samo za ovaj konstruktor): storage je prazan. Postojeću trajnu bazu
+    // otvara persistent(), koji Catalog čita s diska. storage != nullptr, inače
+    // errors::internal. Pozivatelj mora imati potpun tip.
     explicit Engine(std::unique_ptr<StorageEngine> storage);
 
     ~Engine();
@@ -147,6 +160,9 @@ class Engine {
     const Catalog& catalog() const noexcept;
 
   private:
+    // persistent(): Catalog dolazi s diska i odgovara sadržaju storagea.
+    Engine(std::unique_ptr<StorageEngine> storage, Catalog catalog);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

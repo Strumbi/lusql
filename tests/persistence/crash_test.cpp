@@ -348,6 +348,21 @@ struct DdlScenario {
     std::string op;                // izvršava se s LUSQL_CRASH_AT postavljenim tik prije
 };
 
+// Redak i-tog id-a velikog INSERT-a: (i, 'r<i>' + pad 'x', i % 13).
+std::string bigText(int i, std::size_t pad) {
+    return "r" + std::to_string(i) + std::string(pad, 'x');
+}
+
+// Jedna naredba INSERT INTO big s `count` redaka, id-evi [first, first+count).
+std::string bigInsertSql(int first, int count, std::size_t pad) {
+    std::string sql = "INSERT INTO big VALUES ";
+    for (int i = first; i < first + count; ++i) {
+        sql += std::string(i == first ? "" : ",") + "(" + std::to_string(i) + ",'" +
+               bigText(i, pad) + "'," + std::to_string(i % 13) + ")";
+    }
+    return sql + ";";
+}
+
 const char* const kSeedA[] = {"CREATE TABLE a (id INTEGER, n TEXT);",
                               "INSERT INTO a VALUES (1,'x'),(2,'y'),(3,NULL);"};
 
@@ -365,6 +380,14 @@ DdlScenario ddlScenarioFromName(const std::string& name) {
     } else if (name == "index") {
         sc.seed.push_back("CREATE INDEX ix_old ON a(n) USING BTREE;");
         sc.op = "CREATE INDEX ix ON a(id) USING HASH;";
+    } else if (name == "bigInsert" || name == "hugeInsert") {
+        // Velik INSERT kroz Engine: jedna naredba, redci veći od pool-a (cap 8 stranica).
+        const bool huge = name == "hugeInsert";
+        sc.seed = {"CREATE TABLE big (id INTEGER, v TEXT, k INTEGER);",
+                   "CREATE INDEX x_id ON big(id) USING HASH;",
+                   "CREATE INDEX x_k ON big(k) USING BTREE;",
+                   bigInsertSql(0, 100, huge ? 400 : 100)};
+        sc.op = bigInsertSql(100, huge ? 3000 : 600, huge ? 400 : 100);
     } else {
         throw std::runtime_error("unknown ddl scenario: " + name);
     }
@@ -377,9 +400,8 @@ DdlScenario ddlScenarioFromName(const std::string& name) {
 int runDdlJob(const fs::path& dir, std::size_t cap, const std::string& scenario,
               const std::string& point) {
     const DdlScenario sc = ddlScenarioFromName(scenario);
-    auto storage = std::make_unique<PersistentStorage>(dir, cap);
-    storage->recoverFromJournal();
-    Engine engine(std::move(storage));
+    // Pravi put pokretanja (korak 11c.5): flock, oporavak journala, catalog, indeksi.
+    Engine engine = Engine::persistent(dir.string(), PersistentOptions{cap});
     for (const std::string& sql : sc.seed) {
         if (std::holds_alternative<Error>(engine.execute(sql))) {
             std::fprintf(stderr, "ddl child: seed failed: %s\n", sql.c_str());
@@ -415,6 +437,9 @@ void runJobBody(const std::string& job) {
             s->commitStatement();
         } else if (p.at(0) == "ddl") {
             code = runDdlJob(dir, cap, p.at(3), p.at(4));
+        } else if (p.at(0) == "reopen") {
+            // Engine::persistent nad postojećom bazom (pad usred oporavka journala).
+            Engine engine = Engine::persistent(dir.string(), PersistentOptions{cap});
         } else if (p.at(0) == "recover") {
             PersistentStorage s(dir, cap);
             s.recoverFromJournal();
@@ -1019,45 +1044,30 @@ INSTANTIATE_TEST_SUITE_P(Points, CrashNewTable,
 // otvara bazu kao pri pokretanju: removeStaleTmp, catalog.bin, attachTable po cataloguu, indeksi.
 // =====================================================================================
 
-struct OpenedDisk {
-    std::optional<Catalog> catalog;
-    std::unique_ptr<PersistentStorage> storage;
-};
-
-// Redoslijed pokretanja iz §9 (bez Enginea, kojeg još nije moguće pokrenuti nad postojećom bazom).
-OpenedDisk openFromCatalog(const fs::path& dir) {
-    OpenedDisk o;
-    dbdir::removeStaleTmp(dir);
-    const auto bytes = dbdir::readFile(dir / dbdir::kCatalogFile);
-    if (!bytes)
-        return o;
-    o.catalog = Catalog::deserialize(*bytes);
-    o.storage = std::make_unique<PersistentStorage>(dir, kCap);
-    o.storage->recoverFromJournal();
-    for (const TableSchema* t : o.catalog->tables()) {
-        std::vector<Type> types;
-        for (const ColumnDef& c : t->columns)
-            types.push_back(c.type);
-        o.storage->attachTable(t->id, std::move(types));
-        for (const IndexDef& d : t->indexes)
-            o.storage->createIndex(t->id, d.name, *t->columnIndex(d.column), d.kind);
-    }
-    return o;
+// Od koraka 11c.5 roditelj otvara bazu pravom tvornicom Engine::persistent (flock, oporavak
+// journala, catalog, removeOrphans, attachTable, indeksi), a ne ručno ponovljenim redoslijedom.
+// Svaka instanca mora biti uništena prije sljedećeg otvaranja (flock).
+Engine openEngine(const fs::path& dir, std::size_t cap = kCap) {
+    return Engine::persistent(dir.string(), PersistentOptions{cap});
 }
 
-std::vector<std::string> tableNames(const Catalog& c) {
-    std::vector<std::string> names;
-    for (const TableSchema* t : c.tables())
-        names.push_back(t->name);
-    std::sort(names.begin(), names.end());
-    return names;
+// Retci SELECT-a redoslijedom executora; prazno + FAIL ako naredba pukne.
+std::vector<Row> rowsSql(Engine& e, const std::string& sql) {
+    const Result r = e.execute(sql);
+    if (const auto* rs = std::get_if<RowSet>(&r))
+        return rs->rows;
+    ADD_FAILURE() << sql << " -> "
+                  << (std::holds_alternative<Error>(r) ? std::get<Error>(r).message
+                                                       : "not a RowSet");
+    return {};
 }
 
-std::vector<Row> rowsOf(StorageEngine& s, TableId id) {
-    std::vector<Row> out;
-    for (auto& item : drain(s, id))
-        out.push_back(item.second);
-    return out;
+std::string explainOf(Engine& e, const std::string& sql) {
+    const auto r = e.explain(sql);
+    if (const auto* s = std::get_if<std::string>(&r))
+        return *s;
+    ADD_FAILURE() << "explain " << sql << ": " << std::get<Error>(r).message;
+    return {};
 }
 
 std::vector<TableId> tblFiles(const fs::path& dir) {
@@ -1084,26 +1094,23 @@ class CrashDdl : public CrashTest {
 
     // ---- CREATE TABLE ----
     void verifyCreate(bool applied) {
-        auto o = openFromCatalog(db_);
-        ASSERT_TRUE(o.catalog.has_value());
+        Engine e = openEngine(db_);
         EXPECT_FALSE(fs::exists(db_ / dbdir::kCatalogTmpFile));
         const std::vector<std::string> wantNames =
             applied ? std::vector<std::string>{"a", "u"} : std::vector<std::string>{"a"};
-        EXPECT_EQ(tableNames(*o.catalog), wantNames);
-        const TableId idA = o.catalog->findTable("a")->id;
-        EXPECT_EQ(rowsOf(*o.storage, idA), kRowsA);
+        EXPECT_EQ(e.tables(), wantNames);
+        const TableId idA = e.catalog().findTable("a")->id;
+        EXPECT_EQ(rowsSql(e, "SELECT id, n FROM a"), kRowsA);
         EXPECT_EQ(tblFiles(db_), std::vector<TableId>{idA}); // CREATE TABLE ne stvara .tbl
         if (applied) {
-            const TableSchema* u = o.catalog->findTable("u");
+            const TableSchema* u = e.catalog().findTable("u");
             ASSERT_NE(u, nullptr);
-            EXPECT_EQ(o.storage->rowCount(u->id), 0u);
-            EXPECT_TRUE(drain(*o.storage, u->id).empty());
-            EXPECT_FALSE(fs::exists(db_ / dbdir::tableFileName(u->id)));
+            const TableId idU = u->id;
+            EXPECT_TRUE(rowsSql(e, "SELECT x FROM u").empty());
+            EXPECT_FALSE(fs::exists(db_ / dbdir::tableFileName(idU)));
             // Tablica je uporabljiva: prvi insert stvara datoteku.
-            o.storage->beginStatement();
-            o.storage->insert(u->id, Row{makeInt(5)});
-            o.storage->commitStatement();
-            EXPECT_TRUE(fs::exists(db_ / dbdir::tableFileName(u->id)));
+            EXPECT_TRUE(std::holds_alternative<Affected>(e.execute("INSERT INTO u VALUES (5);")));
+            EXPECT_TRUE(fs::exists(db_ / dbdir::tableFileName(idU)));
         }
     }
 
@@ -1111,41 +1118,34 @@ class CrashDdl : public CrashTest {
     // crashed: DDL je potvrđen, ali unlink nije stigao => datoteka je siroče (kontrola je briše).
     void verifyDrop(bool applied, bool crashed) {
         const std::vector<TableId> filesBefore = tblFiles(db_);
-        auto o = openFromCatalog(db_);
-        ASSERT_TRUE(o.catalog.has_value());
+        Engine e = openEngine(db_); // Engine::persistent briše siročad pri otvaranju
         EXPECT_FALSE(fs::exists(db_ / dbdir::kCatalogTmpFile));
         const std::vector<Row> rowsB{{makeInt(10)}, {makeInt(20)}};
         if (!applied) {
-            EXPECT_EQ(tableNames(*o.catalog), (std::vector<std::string>{"a", "b"}));
+            EXPECT_EQ(e.tables(), (std::vector<std::string>{"a", "b"}));
             EXPECT_EQ(filesBefore, (std::vector<TableId>{1, 2}));
-            EXPECT_EQ(rowsOf(*o.storage, o.catalog->findTable("a")->id), kRowsA);
-            EXPECT_EQ(rowsOf(*o.storage, o.catalog->findTable("b")->id), rowsB);
-            EXPECT_EQ(dbdir::removeOrphanTableFiles(db_, {1, 2}), std::vector<TableId>{});
+            EXPECT_EQ(rowsSql(e, "SELECT id, n FROM a"), kRowsA);
+            EXPECT_EQ(rowsSql(e, "SELECT k FROM b"), rowsB);
+            EXPECT_EQ(tblFiles(db_), (std::vector<TableId>{1, 2})); // ništa nije obrisano
             return;
         }
-        EXPECT_EQ(tableNames(*o.catalog), std::vector<std::string>{"b"});
-        const TableId idB = o.catalog->findTable("b")->id;
+        EXPECT_EQ(e.tables(), std::vector<std::string>{"b"});
+        const TableId idB = e.catalog().findTable("b")->id;
         EXPECT_EQ(idB, 2u);
-        EXPECT_EQ(rowsOf(*o.storage, idB), rowsB);
-        if (crashed) {
-            EXPECT_EQ(filesBefore, (std::vector<TableId>{1, 2})); // 1.tbl je siroče
-            EXPECT_EQ(dbdir::removeOrphanTableFiles(db_, {idB}), std::vector<TableId>{1});
-        } else {
-            EXPECT_EQ(filesBefore, std::vector<TableId>{2});
-            EXPECT_TRUE(dbdir::removeOrphanTableFiles(db_, {idB}).empty());
-        }
+        EXPECT_EQ(rowsSql(e, "SELECT k FROM b"), rowsB);
+        // Pad nakon rename-a cataloga, prije unlinka: 1.tbl je bio siroče, otvaranje ga je
+        // obrisalo.
+        EXPECT_EQ(filesBefore, crashed ? (std::vector<TableId>{1, 2}) : std::vector<TableId>{2});
         EXPECT_EQ(tblFiles(db_), std::vector<TableId>{idB});
-        EXPECT_EQ(rowsOf(*o.storage, idB), rowsB); // čišćenje nije taknulo živu tablicu
     }
 
     // ---- ADD COLUMN ----
     void verifyAlter(bool applied) {
-        auto o = openFromCatalog(db_);
-        ASSERT_TRUE(o.catalog.has_value());
-        const TableSchema* a = o.catalog->findTable("a");
+        Engine e = openEngine(db_);
+        const TableSchema* a = e.catalog().findTable("a");
         ASSERT_NE(a, nullptr);
         EXPECT_EQ(a->columns.size(), applied ? 3u : 2u);
-        const auto rows = rowsOf(*o.storage, a->id);
+        const auto rows = rowsSql(e, "SELECT * FROM a");
         ASSERT_EQ(rows.size(), 3u);
         for (std::size_t i = 0; i < rows.size(); ++i) {
             ASSERT_EQ(rows[i].size(), applied ? 3u : 2u);
@@ -1163,20 +1163,23 @@ class CrashDdl : public CrashTest {
 
     // ---- CREATE INDEX ----
     void verifyIndex(bool applied) {
-        auto o = openFromCatalog(db_); // indeksi se grade pri otvaranju
-        ASSERT_TRUE(o.catalog.has_value());
-        const TableSchema* a = o.catalog->findTable("a");
+        Engine e = openEngine(db_); // indeksi se grade pri otvaranju
+        const TableSchema* a = e.catalog().findTable("a");
         ASSERT_NE(a, nullptr);
         EXPECT_EQ(a->indexes.size(), applied ? 2u : 1u);
         EXPECT_EQ(a->id, kT);
-        EXPECT_EQ(rowsOf(*o.storage, kT), kRowsA);
-        expectIndexMatchesScan(*o.storage, "ix_old", 1);
+        EXPECT_EQ(rowsSql(e, "SELECT id, n FROM a"), kRowsA);
+        // Upit preko indeksa daje isti redak kao filtriranje punog scana.
+        EXPECT_NE(explainOf(e, "SELECT id, n FROM a WHERE n = 'x'").find("IndexScan(a, ix_old"),
+                  std::string::npos);
+        EXPECT_EQ(rowsSql(e, "SELECT id, n FROM a WHERE n = 'x'"), std::vector<Row>{kRowsA[0]});
+        const std::string byId = explainOf(e, "SELECT id, n FROM a WHERE id = 2");
         if (applied) {
-            expectIndexMatchesScan(*o.storage, "ix", 0);
-            EXPECT_EQ(o.storage->index(kT, "ix").lookup(makeInt(2)).size(), 1u);
+            EXPECT_NE(byId.find("IndexScan(a, ix,"), std::string::npos) << byId;
         } else {
-            EXPECT_THROW(o.storage->index(kT, "ix"), InternalError);
+            EXPECT_EQ(byId.find("IndexScan"), std::string::npos) << byId;
         }
+        EXPECT_EQ(rowsSql(e, "SELECT id, n FROM a WHERE id = 2"), std::vector<Row>{kRowsA[1]});
     }
 
     std::string alterTbl_;
@@ -1248,17 +1251,215 @@ TEST_F(CrashDdl, CreateIndexCrashBeforeRenameHasNoNewIndex) {
 TEST_F(CrashDdl, DatabaseIsUsableAfterCrashBeforeRename) {
     ASSERT_TRUE(run("create", "catalog_tmp_written"));
     {
-        auto o = openFromCatalog(db_);
-        ASSERT_TRUE(o.catalog.has_value());
         // Zaostali tmp je obrisan pri otvaranju; novi zapis cataloga prolazi.
-        Catalog next = *o.catalog;
-        const TableId id = next.createTable("u", {ColumnDef{"x", Type::Integer}});
-        o.storage->beginStatement();
-        o.storage->createTable(id, {Type::Integer});
-        o.storage->persistCatalog(next.serialize());
-        o.storage->commitStatement();
+        Engine e = openEngine(db_);
+        EXPECT_FALSE(fs::exists(db_ / dbdir::kCatalogTmpFile));
+        ASSERT_TRUE(std::holds_alternative<Ok>(e.execute("CREATE TABLE u (x INTEGER);")));
     }
     verifyCreate(true);
+}
+
+// =====================================================================================
+// C6. Pad i ponovno pokretanje kroz pravi Engine::persistent (korak 11c.5, §15)
+// Dijete i roditelj koriste istu tvornicu kao CLI: flock -> oporavak journala -> catalog ->
+// removeOrphans -> attachTable -> gradnja indeksa. Roditelj ne drži bazu dok dijete radi.
+// =====================================================================================
+
+class CrashEngine : public CrashDdl {
+  protected:
+    static Row bigRow(int i, std::size_t pad) {
+        return Row{makeInt(i), makeText(bigText(i, pad)), makeInt(i % 13)};
+    }
+    static std::vector<Row> expectedBig(int count, std::size_t pad) {
+        std::vector<Row> v;
+        for (int i = 0; i < count; ++i)
+            v.push_back(bigRow(i, pad));
+        return v;
+    }
+
+    // Otvara bazu pravom tvornicom i provjerava: točno `count` redaka (ni manje ni više),
+    // indeksirani upiti jednaki filtriranju punog scana, nema journala ni stranih datoteka, pool
+    // unutar limita.
+    void verifyBig(int count, std::size_t pad) {
+        SCOPED_TRACE("expecting " + std::to_string(count) + " rows");
+        Engine e = openEngine(db_);
+        const std::vector<Row> want = expectedBig(count, pad);
+        const std::vector<Row> got = rowsSql(e, "SELECT id, v, k FROM big");
+        ASSERT_EQ(got.size(), want.size())
+            << "statement was neither fully applied nor fully undone";
+        EXPECT_EQ(got, want);
+
+        for (int id : {0, 50, 99, 100, 350, 699, 700, 5000}) {
+            const std::string q = "SELECT id, v, k FROM big WHERE id = " + std::to_string(id);
+            std::vector<Row> byScan;
+            for (const Row& r : want) {
+                if (r[0] == makeInt(id))
+                    byScan.push_back(r);
+            }
+            EXPECT_NE(explainOf(e, q).find("IndexScan(big, x_id"), std::string::npos) << q;
+            EXPECT_EQ(rowsSql(e, q), byScan) << q;
+        }
+        for (int k = 0; k < 13; ++k) {
+            const std::string q = "SELECT id, v, k FROM big WHERE k = " + std::to_string(k);
+            std::vector<Row> byScan;
+            for (const Row& r : want) {
+                if (r[2] == makeInt(k))
+                    byScan.push_back(r);
+            }
+            EXPECT_NE(explainOf(e, q).find("IndexScan(big, x_k"), std::string::npos) << q;
+            EXPECT_EQ(rowsSql(e, q), byScan) << q;
+        }
+        {
+            std::vector<Row> byScan;
+            for (const Row& r : want) {
+                if (r[2] == makeInt(11) || r[2] == makeInt(12))
+                    byScan.push_back(r);
+            }
+            EXPECT_EQ(rowsSql(e, "SELECT id, v, k FROM big WHERE k >= 11"), byScan);
+        }
+        const auto stats = e.storageStats();
+        ASSERT_TRUE(stats.pool.has_value());
+        EXPECT_LE(stats.pool->maxResident, kCap);
+        EXPECT_EQ(stats.pool->capacity, kCap);
+        EXPECT_FALSE(fs::exists(journalPath()));
+        for (const std::string& f : listDir(db_)) {
+            const std::string name = f.substr(0, f.find(':'));
+            EXPECT_TRUE(name == "catalog.bin" || name == "lock" || name == "1.tbl")
+                << "unexpected file " << f;
+        }
+    }
+};
+
+TEST_F(CrashEngine, ControlWithoutCrashAppliesTheBigInsert) {
+    ASSERT_TRUE(run("bigInsert", "-"));
+    verifyBig(700, 100);
+    ASSERT_TRUE(run("hugeInsert", "-"));
+    verifyBig(3100, 400);
+    // Naredba stvarno premašuje pool desetak puta (inače evict_write ne bi imao smisla).
+    EXPECT_GE(fs::file_size(db_ / dbdir::tableFileName(kT)) / kPageBytes, 10 * kCap);
+}
+
+class CrashEngineInsertPoint : public CrashEngine,
+                               public ::testing::WithParamInterface<PointCase> {};
+
+// Pad usred velikog INSERT-a, restart kroz Engine::persistent: ili svi redci ili nijedan.
+TEST_P(CrashEngineInsertPoint, BigInsertIsAllOrNothingAfterEngineRestart) {
+    ASSERT_TRUE(run("bigInsert", GetParam().point));
+    verifyBig(GetParam().after ? 700 : 100, 100);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Points, CrashEngineInsertPoint,
+    ::testing::Values(PointCase{"journal_synced", false}, PointCase{"mid_flush", false},
+                      PointCase{"after_rows", false}, PointCase{"evict_write", false},
+                      PointCase{"evict_write:3", false}, PointCase{"after_commit", true}),
+    [](const ::testing::TestParamInfo<PointCase>& i) {
+        std::string n = i.param.point;
+        std::replace(n.begin(), n.end(), ':', '_');
+        return n;
+    });
+
+// Podaci >= 10x veći od poola, pad na raznim izbacivanjima.
+TEST_F(CrashEngine, HugeInsertCrashAtVariousEvictionsRecoversToBeforeThroughEngine) {
+    for (const char* point : {"evict_write", "evict_write:7", "evict_write:25", "mid_flush"}) {
+        SCOPED_TRACE(point);
+        ASSERT_TRUE(run("hugeInsert", point));
+        verifyBig(100, 400);
+    }
+}
+
+TEST_F(CrashEngine, RecoveryHappensInsideEnginePersistentWithoutSeparateStep) {
+    ASSERT_TRUE(run("bigInsert", "journal_synced"));
+    EXPECT_TRUE(fs::exists(journalPath())); // dokaz da je pad stvarno ostavio journal
+    verifyBig(100, 100);                    // i otvaranje ga je oporavilo i obrisalo
+}
+
+// Pad usred proširenja datoteke: .tbl nije višekratnik 4096. open() mora oporaviti PRIJE attacha.
+TEST_F(CrashEngine, TornFileExtensionIsRecoveredByOpenBeforeAttach) {
+    ASSERT_TRUE(run("bigInsert", "journal_synced"));
+    const fs::path tbl = db_ / dbdir::tableFileName(kT);
+    {
+        std::ofstream f(tbl, std::ios::app | std::ios::binary);
+        const std::string junk(static_cast<std::size_t>(kPageBytes + 1234), '\xab');
+        f.write(junk.data(), static_cast<std::streamsize>(junk.size()));
+    }
+    ASSERT_NE(fs::file_size(tbl) % kPageBytes, 0u);
+    {
+        // Bez oporavka attach puca s corrupt; zato je replay prvi korak open().
+        PersistentStorage raw(db_, kCap);
+        EXPECT_THROW(raw.attachTable(kT, kTypes), CorruptError);
+    }
+    ASSERT_TRUE(fs::exists(journalPath()));
+    {
+        auto s = PersistentStorage::open(db_, kCap); // uspijeva i oporavlja
+        ASSERT_TRUE(s->catalogBytes().has_value());
+        EXPECT_FALSE(fs::exists(journalPath()));
+        EXPECT_EQ(fs::file_size(tbl) % kPageBytes, 0u);
+        EXPECT_NO_THROW(s->attachTable(kT, {Type::Integer, Type::Text, Type::Integer}));
+    }
+    verifyBig(100, 100);
+}
+
+TEST_F(CrashEngine, CrashDuringRecoveryThenEngineFinishesRecovery) {
+    ASSERT_TRUE(run("bigInsert", "journal_synced"));
+    ASSERT_TRUE(fs::exists(journalPath()));
+    ASSERT_TRUE(killed(
+        runJob("mid_recovery", "reopen|" + db_.string() + "|" + std::to_string(kCap) + "|-")));
+    ASSERT_TRUE(fs::exists(journalPath())) << "journal must survive a crash in recovery";
+    verifyBig(100, 100);
+}
+
+TEST_F(CrashEngine, DatabaseIsUsableAndDurableAfterRecovery) {
+    ASSERT_TRUE(run("bigInsert", "evict_write:2"));
+    {
+        Engine e = openEngine(db_);
+        EXPECT_EQ(rowsSql(e, "SELECT id FROM big").size(), 100u);
+        ASSERT_TRUE(std::holds_alternative<Affected>(
+            e.execute("INSERT INTO big VALUES (100,'" + bigText(100, 100) + "',9);")));
+    }
+    Engine e = openEngine(db_);
+    EXPECT_EQ(rowsSql(e, "SELECT id FROM big").size(), 101u);
+    EXPECT_EQ(rowsSql(e, "SELECT id FROM big WHERE id = 100").size(), 1u);
+}
+
+// §15: restart nakon čistog gašenja ostavlja shemu i podatke netaknute.
+TEST_F(CrashEngine, CleanShutdownRestartKeepsSchemaAndData) {
+    const std::vector<std::string> script = {
+        "CREATE TABLE users (id INTEGER, name TEXT, age INTEGER);",
+        "CREATE TABLE notes (u INTEGER, body TEXT);",
+        "INSERT INTO users VALUES (1,'Ada',30),(2,'Ben',NULL),(3,'Cy',40);",
+        "INSERT INTO notes VALUES (1,'hello'),(3,NULL);",
+        "CREATE INDEX ix_age ON users(age) USING BTREE;",
+        "ALTER TABLE users ADD COLUMN city TEXT;",
+        "UPDATE users SET city = 'Zagreb' WHERE id = 1;",
+        "DELETE FROM users WHERE id = 2;",
+    };
+    Engine ref = Engine::inMemory();
+    {
+        Engine e = openEngine(db_);
+        for (const std::string& sql : script) {
+            ASSERT_FALSE(std::holds_alternative<Error>(e.execute(sql))) << sql;
+            ASSERT_FALSE(std::holds_alternative<Error>(ref.execute(sql))) << sql;
+        }
+    }
+    Engine e = openEngine(db_);
+    EXPECT_EQ(e.tables(), ref.tables());
+    for (const std::string& t : e.tables()) {
+        const auto a = e.describe(t);
+        const auto b = ref.describe(t);
+        ASSERT_TRUE(std::holds_alternative<TableInfo>(a));
+        ASSERT_TRUE(std::holds_alternative<TableInfo>(b));
+        EXPECT_EQ(std::get<TableInfo>(a), std::get<TableInfo>(b)) << t;
+    }
+    for (const char* q :
+         {"SELECT * FROM users", "SELECT * FROM notes", "SELECT name FROM users WHERE age = 40",
+          "SELECT name FROM users WHERE age <> 30", "SELECT name FROM users WHERE age >= 30",
+          "SELECT u.name, n.body FROM users u JOIN notes n ON u.id = n.u"}) {
+        SCOPED_TRACE(q);
+        EXPECT_EQ(rowsSql(e, q), rowsSql(ref, q));
+    }
+    EXPECT_NE(explainOf(e, "SELECT name FROM users WHERE age = 40").find("IndexScan(users, ix_age"),
+              std::string::npos);
 }
 
 } // namespace

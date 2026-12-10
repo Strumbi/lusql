@@ -34,6 +34,8 @@ add_executable(lusql_tests
   unit/engine_explain_test.cpp
   unit/engine_meta_test.cpp
   unit/engine_persistent_ddl_test.cpp
+  unit/engine_persistent_open_test.cpp
+  unit/persistent_open_test.cpp
   unit/engine_statement_boundary_test.cpp
   unit/engine_storage_stats_test.cpp
   unit/journal_test.cpp
@@ -191,7 +193,7 @@ set_tests_properties(planner_deps_selftest PROPERTIES
 # scan.h, eval.h, build.h), planner/slot_layout.h, analyzer/scope.h, bound_printer.h,
 # sql/tokenizer.h, sql/token.h, cli/ i ui/. (Faza 11 svjesno dodaje storage/persistent_storage.h.)
 set(LUSQL_ENGINE_ALLOWED
-  "analyzer/binder.h|analyzer/bound.h|catalog/catalog.h|catalog/schema.h|storage/storage_engine.h|storage/pool_stats.h|storage/in_memory_storage.h|planner/planner.h|planner/plan.h|planner/plan_printer.h|executor/select.h|executor/dml.h|sql/parser.h|sql/script.h|sql/ast.h")
+  "analyzer/binder.h|analyzer/bound.h|catalog/catalog.h|catalog/schema.h|storage/storage_engine.h|storage/pool_stats.h|storage/in_memory_storage.h|storage/persistent_storage.h|planner/planner.h|planner/plan.h|planner/plan_printer.h|executor/select.h|executor/dml.h|sql/parser.h|sql/script.h|sql/ast.h")
 add_test(NAME engine_deps
   COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/engine
           -DMODULE=engine

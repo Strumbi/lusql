@@ -271,7 +271,7 @@ lusql/
    - `ADD COLUMN`: samo catalog (redovi se ne diraju zbog `col_count`);
    - `CREATE INDEX`: samo catalog (indeksi se ne spremaju).
 - [x] 4. Odabrani način: **write-through na kraju naredbe** (dokumentirati u `ARHITEKTURA.md`); eksplicitni flush pri zatvaranju i nakon DDL-a.
-- [ ] 5. Pokretanje: **učitaj catalog → oporavi journal → otvori stranice na zahtjev → izgradi indekse** skeniranjem.
+- [x] 5. Pokretanje: **učitaj catalog → oporavi journal → otvori stranice na zahtjev → izgradi indekse** skeniranjem.
 - [ ] 6. `PersistentStorage` implementira isto `StorageEngine` sučelje — ostatak enginea se ne mijenja (cijeli test suite se pokreće nad oba storagea, parametrizirani testovi).
 
 **Testovi (§15):**

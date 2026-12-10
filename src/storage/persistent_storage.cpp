@@ -12,7 +12,14 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
+#include <cstring>
 #include <string>
+#include <system_error>
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 namespace lusql {
 
@@ -84,6 +91,62 @@ PersistentStorage::PersistentStorage(std::filesystem::path dir, std::size_t pool
 
 // Namjerno bez flusha: vidi komentar u zaglavlju (trajnost ne ovisi o destruktorima).
 PersistentStorage::~PersistentStorage() = default;
+
+PersistentStorage::LockFd::~LockFd() {
+    reset();
+}
+
+void PersistentStorage::LockFd::reset() noexcept {
+    if (fd_ >= 0)
+        ::close(fd_);
+    fd_ = -1;
+}
+
+std::unique_ptr<PersistentStorage> PersistentStorage::open(const std::filesystem::path& dir,
+                                                           std::size_t poolCapacity) {
+    // 1. direktorij
+    std::filesystem::path d = dbdir::openOrCreate(dir);
+
+    // 2. ekskluzivni neblokirajući flock; fd se drži do uništenja storagea
+    const std::string lockPath = (d / std::string(dbdir::kLockFile)).string();
+    int fd = ::open(lockPath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0)
+        throw errors::internal("storage: cannot open lock file " + lockPath + ": " +
+                               std::strerror(errno));
+    LockFd lock(fd);
+    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        if (errno == EWOULDBLOCK)
+            throw errors::internal("storage: database " + d.string() +
+                                   " is locked by another process");
+        throw errors::internal("storage: flock failed on " + lockPath + ": " +
+                               std::strerror(errno));
+    }
+
+    // 3. zaostali *.tmp nikad nije commit točka
+    dbdir::removeStaleTmp(d);
+
+    // 4. catalog.bin (bajtovi se samo izlažu)
+    auto bytes = dbdir::readFile(d / std::string(dbdir::kCatalogFile));
+    if (!bytes) {
+        std::error_code ec;
+        const bool hasJournal = std::filesystem::exists(d / std::string(dbdir::kJournalFile), ec);
+        if (hasJournal || !dbdir::listTableFiles(d).empty())
+            throw errors::corrupt("catalog: catalog.bin missing but table files exist");
+    }
+
+    auto s = std::make_unique<PersistentStorage>(d, poolCapacity);
+    s->lock_ = std::move(lock);
+    s->catalogBytes_ = std::move(bytes);
+
+    // 5. oporavak iz journala, prije nego itko dotakne stranice
+    s->recoverFromJournal();
+    return s;
+}
+
+void PersistentStorage::removeOrphans(const std::vector<TableId>& keep) {
+    checkUsable();
+    dbdir::removeOrphanTableFiles(dir_, keep);
+}
 
 // ---- PageIO: jedini put do .tbl datoteka ----
 

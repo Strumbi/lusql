@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -52,6 +53,26 @@ class PersistentStorage final : public StorageEngine, private PageIO, private Pa
     // attachTable), po redoslijedu pokretanja iz §9.
     explicit PersistentStorage(std::filesystem::path dir,
                                std::size_t poolCapacity = kDefaultPoolCapacity);
+
+    // Cjelovito otvaranje baze (korak 11c.5), redoslijed: openOrCreate -> flock(<dir>/lock, LOCK_EX
+    // |LOCK_NB; zauzeto = internal("storage: database DIR is locked by another process")) ->
+    // removeStaleTmp -> čitanje catalog.bin (nema ga, a postoje .tbl ili journal =
+    // corrupt("catalog: catalog.bin missing but table files exist")) -> Journal::replay.
+    // Catalog se NE deserijalizira ovdje (storage ne smije uključiti catalog/catalog.h): bajtovi
+    // su u catalogBytes(), a Engine zatim zove removeOrphans(keep), attachTable i createIndex.
+    // Zaključavanje drži deskriptor dok storage živi; datoteka lock se nikad ne briše.
+    static std::unique_ptr<PersistentStorage> open(const std::filesystem::path& dir,
+                                                   std::size_t poolCapacity = kDefaultPoolCapacity);
+
+    // Bajtovi catalog.bin pročitani u open(); nullopt = nova baza (Engine zapisuje početni catalog
+    // kroz persistCatalog). Za storage koji nije stvoren kroz open() uvijek nullopt.
+    const std::optional<std::vector<std::uint8_t>>& catalogBytes() const noexcept {
+        return catalogBytes_;
+    }
+
+    // Briše .tbl datoteke čiji id nije u `keep` (dbdir::removeOrphanTableFiles). Zovi nakon
+    // deserijalizacije cataloga, a prije attachTable; nikad prije oporavka journala.
+    void removeOrphans(const std::vector<TableId>& keep);
 
     // Oporavak iz journala (Journal::replay nad vlastitim Pagerom). Zovi prije attachTable i
     // prije prvog čitanja stranica. Nema journala = no-op.
@@ -141,6 +162,32 @@ class PersistentStorage final : public StorageEngine, private PageIO, private Pa
     std::unique_ptr<Index> buildIndex(Table& t, TableId id, std::size_t column, IndexKind kind);
     void reloadTable(TableId id, Table& t);
 
+    // RAII deskriptor flocka; deklariran prvi pa se zatvara zadnji (zaključavanje nestaje pri
+    // uništenju storagea).
+    class LockFd {
+      public:
+        LockFd() = default;
+        explicit LockFd(int fd) noexcept : fd_(fd) {}
+        LockFd(LockFd&& o) noexcept : fd_(o.fd_) { o.fd_ = -1; }
+        LockFd& operator=(LockFd&& o) noexcept {
+            if (this != &o) {
+                reset();
+                fd_ = o.fd_;
+                o.fd_ = -1;
+            }
+            return *this;
+        }
+        LockFd(const LockFd&) = delete;
+        LockFd& operator=(const LockFd&) = delete;
+        ~LockFd();
+
+      private:
+        void reset() noexcept;
+        int fd_ = -1;
+    };
+
+    LockFd lock_;
+    std::optional<std::vector<std::uint8_t>> catalogBytes_;
     std::filesystem::path dir_;
     Pager pager_;
     Journal journal_;
