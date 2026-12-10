@@ -161,6 +161,27 @@ nije korišten jer bi blokirao i `/uci`. Hook se učitava iz `settings.json` pri
 pa djeluje tek od sljedeće sesije. Matcher je samo `Edit|Write|MultiEdit`, pa se pisanje
 kroz Bash njime ne blokira.
 
+Pisanje izvora kroz Bash blokira drugi hook, **`.claude/hooks/guard_shell_writes.py`** (`PreToolUse`,
+matcher `Bash`, u `settings.json` uz `truncate_tests.py`). Izlazom 2 odbija naredbu kad su ispunjena
+**sva tri** uvjeta: (1) poziv dolazi iz subagenta (prisutan `agent_id`, ne `agent_type`, iz istog razloga
+kao gore); (2) naredba sama **sastavlja sadržaj** (`>`, `>>`, `tee`, `sed -i`, `perl -i` ili interpreterska
+skripta koja piše); (3) meta je unutar korijena projekta, izvan `build/`, i ima nastavak
+`.cpp .h .hpp .cc .hh .cmake` ili je `CMakeLists.txt`. Povod: `format_cpp.py` se okida samo na
+`Write`/`Edit`/`MultiEdit`, pa pisanje kroz shell zaobilazi `clang-format` i CI padne; gate „pisanje
+alatima" to je bilježio tek **nakon** štete. Zašto hook, a ne lekcija: lekcija `L-TE-001` glasila je
+točno o tome, bila je aktivna u fazama 7 i 8 i nitko je nije prekršio; povučena je 2026-12-06, a
+obrazac se vratio (5 pojava, 3 agenta, 4 segmenta). Bilješka o povlačenju unaprijed je propisala:
+„ako se obrazac vrati, to je compliance gap, ne nova lekcija." Logika vađenja putanja je ista kao u
+captureu (hook uvozi `bash_targets()` iz `eval_capture.py`). `LOG.md` je izuzet dvostruko: strukturno
+(pravilo gleda samo C++/CMake nastavke) i izrijekom (`DOPUSTENO_KROZ_SHELL = {"LOG.md"}`), jer
+`docs-agentu` dopisivanje kroz shell izričito dopušta `.claude/agents/docs-agent.md`.
+
+Načelo dizajna je **radije propustiti nego lažno blokirati**. Namjerno nepokriveno (navedeno u
+docstringu hooka): `cp`/`mv`/`install`, `rm`/`mkdir`, `git checkout`/`git apply`/`patch`/
+`clang-format -i`, skripta kroz stdin bez heredoca, `cd` u neproširenu varijablu, citirana apsolutna
+putanja s razmakom, sve izvan korijena projekta i pod `build/`, te glavna nit. Tamo ostaje detektivni
+gate kao druga linija obrane. Kao i `guard_agent_memory.py`, hook djeluje tek od sljedeće sesije.
+
 ## 6. Znana ograničenja
 
 **Kanal za lekcije traži ponovno pokretanje sesije.** Lekcije se dostavljaju službenim poljem
@@ -207,8 +228,15 @@ ima vlastiti samotest nad `.claude/hooks/tests/pretooluse_agent.json`.
 - **Pisanje kroz shell ostaje djelomično nevidljivo.** `python3 - <<EOF` je samo sumnja (v. §3).
   Štetu hvata provjera stanja `clang-format` u §4, neovisno o obliku naredbe.
 - **CI ne pokreće Python testove hookova** (`.github/workflows/ci.yml` radi C++ build, ctest i
-  `clang-format`). Suitei `test_gate_izuzeca.py`, `test_bash_targets.py` i
-  `test_guard_agent_memory.py` pokreću se ručno.
+  `clang-format`). Suitei `test_gate_izuzeca.py`, `test_bash_targets.py`,
+  `test_guard_agent_memory.py` i `test_guard_shell_writes.py` (ukupno 313 testova) pokreću se ručno.
+- **Lažni pozitivi detekcije meta pisanja** (u `eval_capture.py`, iste obitelji kao `2>` i prefiks
+  područja): (3) `cp|mv|install` s više izvora — odredište je sada **zadnji** operand segmenta
+  (prednost ima `-t DEST`), a iza mete mora slijediti kraj segmenta; (4) putanja repoa sadrži razmake,
+  pa se necitirani fragment (`semestar/AI`) lomio — meta koja počinje unutar navodnika, a uvodni
+  navodnik nije pojeden, odbacuje se kao nepouzdana. `BASH_WRITE_RES` je razdvojen na
+  `BASH_AUTHOR_WRITE_RES` (sastavlja sadržaj; koristi i hook) i `BASH_MOVE_WRITE_RES`
+  (premještanje/brisanje); njihov zbroj je isti kao prije.
 - `.claude/` nije ničije područje u `areas.json`, pa runovi koji rade na samim eval alatima dobivaju
   status „nepoznat agent" umjesto provjere područja.
 - Nije potvrđeno zove li se alat za pokretanje subagenta `Agent` ili `Task`; matcher pokriva oba.
@@ -230,9 +258,10 @@ ima vlastiti samotest nad `.claude/hooks/tests/pretooluse_agent.json`.
 │   ├── inject_lessons.py  rezervni kanal za lekcije (nije registriran)
 │   ├── format_cpp.py      clang-format nakon izmjene C++ datoteke
 │   ├── guard_agent_memory.py  PreToolUse: subagent ne piše u agent-memory/
+│   ├── guard_shell_writes.py  PreToolUse: subagent ne piše C++/CMake izvore kroz shell
 │   ├── plan_progress.py   checkboxovi u PLAN.md + događaj step_checked
 │   ├── truncate_tests.py  skraćivanje izlaza testova
-│   └── tests/             JSON fixturei, uzorci transkripta, 3 Python suitea
+│   └── tests/             JSON fixturei, uzorci transkripta, 4 Python suitea
 ├── skills/            orkestrator, test-orkestrator, commit-orkestrator, eval, uci, allow-all
 ├── tools/
 │   └── eval_report.py gateovi i izvještaj, bez LLM-a

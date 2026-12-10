@@ -1,0 +1,1 @@
+{"hook_event_name": "PreToolUse", "session_id": "FIXTURE-TEST", "agent_type": "engine-agent", "cwd": ".", "tool_name": "Bash", "tool_input": {"command": "sed -i '' 's/Tri::Unknown/Tri::False/' src/engine/analyzer.cpp && cmake --build build"}}
