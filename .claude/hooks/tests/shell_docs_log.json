@@ -1,0 +1,1 @@
+{"hook_event_name": "PreToolUse", "session_id": "FIXTURE-TEST", "agent_id": "ag-docs-001", "agent_type": "docs-agent", "cwd": ".", "tool_name": "Bash", "tool_input": {"command": "cat >> LOG.md <<'EOF'\n\n## Korak 11.4\n\nIzmijenjen je `src/storage/pager.cpp` i dodan `cat > tests/unit/x.cpp` primjer.\nEOF"}}

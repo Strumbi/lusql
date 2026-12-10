@@ -24,6 +24,13 @@ Izmjereno na stvarnim zapisima, ne pretpostavljeno:
   - (v7, mjereno na fazi 10) `test_counts` je uzimao ZADNJE pokretanje testova. U koraku
     10.3 je nakon punog `ctest`-a (1121 prolaz) išao filtrirani podskup, pa je zapis nosio
     „54 prošlo, 2 palo". Sada se pamte sva pokretanja, a mjerodavno je najveće nefiltrirano.
+  - (v8, mjereno nakon faze 11) `cp|mv|install` se čitalo kao „izvor pa odredište", pa je
+    `cp -R CMakeLists.txt cmake include src tests bench "$S/neg/"` zabilježio `cmake` kao
+    metu i lažno srušio gate „područje" (run a1afb02a). Odredište je ZADNJI operand, ili
+    `DEST` iz `-t DEST`.
+  - (v8) Putanja repoa sadrži razmake, pa se necitirani dio citiranog argumenta razlomio i
+    u zapis je ušao fragment `semestar/AI` (run aa0f1670). Takav se fragment odbacuje;
+    razlomljena putanja se NE pokušava sastaviti.
   - (v7) Pisanje kroz interpreter: `sed --in-place`, `perl -i` i `python3 -c` s
     `open(…, 'w')` sada se bilježe kao pisanje; `python3 -` / `python3 - <<EOF` nema
     vidljivo tijelo, pa ide u `shell_interpreter_suspect` kao SUMNJA, ne kao činjenica.
@@ -126,7 +133,12 @@ SHELL_C_RE = re.compile(r"\b(?:sh|bash|zsh|dash|ksh)\s+(?:-\S+\s+)*-c\b")
 # završetak lijene skupine bio je `&` iz `2>&1`), pa je gate "područje" padao na datoteci
 # `2>` i promašivao stvarnu metu (izmjereno na runu a2791fa47989f8ba7).
 # Zato `sed -i` dopušta i preusmjeravanje kao završetak — inače bi meta ostala nezabilježena.
-BASH_WRITE_RES = (
+#
+# Uzorci kojima naredba SAMA SASTAVLJA sadržaj datoteke: preusmjeravanje, `tee` i
+# uređivanje na mjestu. Točno ovaj podskup koristi preventivni hook `guard_shell_writes.py`,
+# jer su to oblici koji zaobiđu PostToolUse hook `format_cpp.py` i proizvedu neformatiran
+# izvor. Ostali oblici (premještanje, kopiranje, brisanje) su niže i hook ih ne blokira.
+BASH_AUTHOR_WRITE_RES = (
     re.compile(r"(?<![0-9<>&])>>?\s*(?!&)(['\"]?)([^\s'\"|;&)<>]+)\1"),
     re.compile(r"\btee\s+(?:-a\s+)?(['\"]?)([^\s'\"|;&<>]+)\1"),
     # `--in-place` je dugi oblik od `-i` i prije se nije hvatao.
@@ -137,9 +149,29 @@ BASH_WRITE_RES = (
     # nastavak — inače bi `perl -pi -e 's/a/b/'` zabilježio `s/a/b/` kao datoteku.
     re.compile(r"\bperl\b[^|;&\n]*?\s-\S*i\S*\b[^|;&\n]*?\s(['\"]?)([^\s'\"|;&<>]*\.\w+)\1"
                r"\s*(?:\d*[<>]|[|;&\n]|$)"),
-    re.compile(r"\b(?:cp|mv|install)\s+(?:-\S+\s+)*\S+\s+(['\"]?)([^\s'\"|;&<>]+)\1"),
+)
+
+# Premještanje gotovog sadržaja te brisanje i stvaranje putanja. Mjeri se (gate „područje"
+# mora vidjeti i ovo), ali preventivni hook ih NAMJERNO ne blokira: `mv`/`cp` nemaju
+# zamjenu među alatima Write/Edit (preimenovanje), a `rm`/`mkdir` uopće ne diraju sadržaj.
+BASH_MOVE_WRITE_RES = (
+    # `cp|mv|install IZVOR… ODREDIŠTE`: odredište je ZADNJI operand segmenta, a ne drugi.
+    # Stari oblik (`…\s+\S+\s+(meta)`) pretpostavljao je točno dva operanda, pa je
+    # `cp -R CMakeLists.txt cmake include src tests bench "$S/neg/"` bilježio `cmake`
+    # i rušio gate „područje" (izmjereno, run a1afb02a, segment 43). Zahtjev da iza mete
+    # slijedi kraj segmenta usput zatvara i razlomljene putanje: fragment usred argumenta
+    # nikad nije zadnji operand.
+    re.compile(r"\b(?:cp|mv|install)(?![^|;&\n]*\s(?:-t|--target-directory))\s+"
+               r"[^|;&\n]*?\s(['\"]?)([^\s'\"|;&<>]+)\1\s*(?:\d*[<>]|[|;&\n]|$)"),
+    # GNU oblik `-t DEST IZVOR…` / `--target-directory=DEST` okreće redoslijed: meta je
+    # tada uz zastavicu, a zadnji operand je izvor. Zato gornji uzorak takav oblik
+    # preskače (negativni lookahead), a hvata ga ovaj.
+    re.compile(r"\b(?:cp|mv|install)\s+(?:[^|;&\n]*?\s)?"
+               r"(?:-t|--target-directory)[=\s]*(['\"]?)([^\s'\"|;&<>]+)\1"),
     re.compile(r"\b(?:rm|mkdir)\s+(?:-\S+\s+)*(['\"]?)([^\s'\"|;&<>]+)\1"),
 )
+
+BASH_WRITE_RES = BASH_AUTHOR_WRITE_RES + BASH_MOVE_WRITE_RES
 
 # Pisanje iz tijela jednolinijske interpreterske skripte (`python3 -c "…"`). Tijelo je
 # unutar navodnika, pa ga `quoted_spans` inače preskače — zato se ovaj skup primjenjuje
@@ -239,6 +271,15 @@ def bash_targets(cmd, regexes, ignore_spans=False):
     for rx in regexes:
         for m in rx.finditer(cmd):
             if any(a <= m.start() < b for a, b in spans):
+                continue
+            # Meta koja POČINJE unutar navodnika, a sam uzorak uvodni navodnik nije pojeo
+            # (group(1) je prazan), znači da je uzorak presjekao citirani argument. Tako je
+            # `cp "/…/5. semestar/AI …/x.cpp" dst` davao metu `semestar/AI`: putanja repoa
+            # sadrži razmake, pa se necitirani dio razlomio (izmjereno, run aa0f1670,
+            # segment 46). Fragment se ODBACUJE — razlomljena putanja se ne pokušava
+            # sastaviti, jer se iz naredbe ne vidi gdje je prava granica argumenta.
+            # Cilj koji je doista u navodnicima (`> "docs/x.md"`) ima group(1) == `"` i prolazi.
+            if not m.group(1) and any(a <= m.start(2) < b for a, b in spans):
                 continue
             p = m.group(2)
             if not p or p.startswith("-"):
