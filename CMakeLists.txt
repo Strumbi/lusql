@@ -134,12 +134,26 @@ target_link_libraries(lusql_cli
 # lusql_ui — web konzola (faza 12): HTTP server nad POSIX socketima, bez vanjskih biblioteka
 # ---------------------------------------------------------------------------
 # Namjerno ne linka lusql_cli: UI ne smije koristiti formatter ni REPL (§11), samo javni Engine API.
+# index.html se ugrađuje kao bajtni niz (raw string literal ne dolazi u obzir: -Woverlength-strings).
+set(LUSQL_UI_HTML_CPP ${CMAKE_CURRENT_BINARY_DIR}/generated/ui/index_html.cpp)
+add_custom_command(OUTPUT ${LUSQL_UI_HTML_CPP}
+  COMMAND ${CMAKE_COMMAND}
+          -DIN=${CMAKE_CURRENT_SOURCE_DIR}/src/ui/index.html
+          -DOUT=${LUSQL_UI_HTML_CPP}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/embed_file.cmake
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/index.html
+          ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/embed_file.cmake
+  COMMENT "Ugradnja src/ui/index.html"
+  VERBATIM)
+
 add_library(lusql_ui STATIC
   src/ui/json.cpp
   src/ui/http.cpp
+  src/ui/serialize.cpp
   src/ui/server.cpp
   src/ui/router.cpp
   src/ui/console.cpp
+  ${LUSQL_UI_HTML_CPP}
 )
 add_library(lusql::ui ALIAS lusql_ui)
 target_include_directories(lusql_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

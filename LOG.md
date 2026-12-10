@@ -1878,3 +1878,25 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
 - **Otvoreno / sljedeće:** 12.2 (CSRF guard, pune rute, serijalizacija, ugrađeni `index.html`) i 12.3. README i `docs/` ažuriraju se na kraju faze.
 - **Dopuna 12.1 — `--serve` uz `--db <dir>`:** `lusql --serve [port] --db <dir>` radi nad perzistentnom bazom. Pokriveno je automatski odjeljkom „--db + flock" u `tests/ui_serve.sh`: (1) server ispiše adresu i na `GET /` vraća `HTTP/1.1 200 OK`; (2) dok server živi, drugi proces nad istom bazom izlazi s 1 i porukom `is locked by another process` (flock iz faze 11); (3) SIGTERM daje izlaz 0; (4) nakon gašenja `lusql --db <dir>` ponovno otvara bazu (izlaz 0). Kombinacija `--serve` s `--pool` **nije provjerena**.
 - **Dopuna — `src/ui/console.{h,cpp}`:** `serveConsole(engine, port, stop, out, err)` spaja `HttpServer` i router i ispisuje adresu; ne postavlja signal handlere (to radi samo `main`), a petlja provjerava zastavicu `stop` između konekcija. Vraća 0 nakon urednog gašenja, 1 ako server ne može slušati.
+
+## 2026-12-10 — Faza 12, korak 12.2: Endpointi i ugrađeni `index.html`
+- **Što je napravljeno:**
+  - Nove datoteke `src/ui/serialize.{h,cpp}` (Result/plan/shema → JSON), `src/ui/assets.h`, `src/ui/index.html` i `src/ui/embed_file.cmake`. Izmijenjeni `src/ui/router.{h,cpp}` (puni router) i root `CMakeLists.txt` (custom command za ugradnju i novi izvori).
+  - Rute: `POST /execute`, `POST /plan`, `GET /tables`, `GET /schema?t=`, `GET /stats`, `GET /` i `/index.html`.
+  - `index.html` je u ovom koraku **minimalan**: naslov, `<link rel=icon href="data:,">` i elementi s id-evima `editor`, `run`, `explain`, `file`, `results`, `tables`, `plan`, `stats`, bez JavaScripta. Puni frontend je korak 12.3.
+- **Ključne odluke i zašto:**
+  - **Tijela POST zahtjeva su sirovi SQL tekst, ne JSON.** Server zato nema JSON parser (manje koda i manja površina za napad); postoji samo writer.
+  - **Ćelija je `null` za SQL NULL, inače string iz `toString()`, a ne JSON broj.** JS `JSON.parse` gubi preciznost iznad 2^53 (golden `edge_large_values` ima velike INTEGER-e), `inf`/`nan` nisu valjan JSON, a prikaz ostaje identičan CLI-ju.
+  - **SQL greška nije HTTP greška:** `/execute` i `/plan` vraćaju 200 s `{"type":"error",…}`. Statusi 4xx/5xx nose `kind` `"request"` odnosno `"internal"`, imena kojih nema u §12, pa se ne mogu pomiješati s `errorKindName`.
+  - **`/execute` izvršava cijelu skriptu** (`splitStatements`) i **nastavlja nakon greške**, kao `runScript`; pozicije grešaka su apsolutne u izvornom tekstu.
+  - **`/plan` traži točno jednu naredbu**, inače 400 (`plan takes exactly one statement`).
+  - **`/schema` s nepoznatom tablicom daje 404** s `kind:"unknown_table"` (dohvat resursa, ne izvršavanje korisnikova SQL-a).
+  - **CSRF guard:** POST bez zaglavlja `X-Lusql-Request: 1` daje 403. POST s `text/plain` tijelom inače je CORS „simple request" koji bilo koja stranica u pregledniku može poslati lokalnom serveru; custom zaglavlje tjera preflight. Redoslijed guarda: Host → path → metoda → CSRF, pa `GET /execute` ostaje 405, a ne 403.
+  - **Rezultat se reže na `kMaxResultRows = 10000`** uz polje `"truncated"`; `rowCount` je ukupan broj redaka.
+  - **Ugradnja `index.html`:** CMake custom command (`src/ui/embed_file.cmake`) pretvara HTML u bajtni niz, a generirani `.cpp` je u `build/`. Odbijeno: raw string literal (clang pod `-Wpedantic -Werror` javlja `-Woverlength-strings` iznad 65 536 znakova, a `)delim"` u HTML-u bi tiho prekinuo literal) i `configure_file` (izvršava se samo pri configureu, pa izmjena HTML-a ne bi pokrenula rebuild).
+- **Testovi:** suite **2008 → 2062 prošlih, 0 palih** (+54). Novi suiteovi: `UiSerialize` 22 (`tests/unit/ui_serialize_test.cpp`), `UiIndexHtml` 4 (`tests/unit/ui_index_html_test.cpp`); `UiRouter` je s 10 narastao na 38.
+  - Ugradnja je provjerena **na kopiji stabla u scratchpadu, bez mutacije `src/`**: izmjena `index.html` pokreće regeneraciju i rekompilaciju; `touch` bez promjene sadržaja zbog `ONLY_IF_DIFFERENT` ne pokreće rekompilaciju; prazan ulaz daje `FATAL_ERROR`.
+  - **Rubni slučaj nađen testiranjem:** `POST /plan` s neispravnim INSERT-om (krivi broj vrijednosti) vraća `value_count`, a ne `unsupported`, jer binder prvo provjeri broj vrijednosti. `unsupported: plan for INSERT` dobiva se samo uz valjan INSERT.
+- **Otvoreno / sljedeće:**
+  - **Nestabilan test, nerazriješeno:** jedan `ctest` run tijekom provjere commita 12.1 dao je 1 pali test od 2008, a ime nije uhvaćeno. Serijski ponovljen puni suite i 15 ponovljenih prolaza mrežnih testova (`ui_serve`, `UiServer.*`) nisu to reproducirali. Hipoteza (nije dokazana): dva paralelna `ctest` runa nad istim `build/` direktorijem, a ne stvarna nestabilnost.
+  - 12.3: puni frontend (JS) nad ovim endpointima. README i `docs/` ažuriraju se na kraju faze.

@@ -2,34 +2,32 @@
 
 #include <cctype>
 #include <string>
+#include <variant>
+#include <vector>
 
-#include "ui/json.h"
+#include "ui/assets.h"
+#include "ui/serialize.h"
 
 namespace lusql::ui {
 
 namespace {
 
-// Privremeni HTML; zamjenjuje ga ugrađeni index.html u koraku 12.2.
-constexpr const char* kPlaceholderHtml =
-    "<!doctype html><html><head><meta charset=\"utf-8\"><title>lusql</title></head>"
-    "<body><h1>lusql</h1><p>web console</p></body></html>\n";
-
 HttpResponse jsonError(int status, std::string_view kind, std::string_view message) {
-    JsonWriter w;
-    w.beginObject()
-        .key("error")
-        .beginObject()
-        .key("kind")
-        .string(kind)
-        .key("message")
-        .string(message)
-        .key("pos")
-        .null()
-        .endObject()
-        .endObject();
     HttpResponse r;
     r.status = status;
-    r.body = std::move(w).take();
+    r.body = requestErrorJson(kind, message);
+    return r;
+}
+
+HttpResponse jsonOk(std::string body) {
+    HttpResponse r;
+    r.body = std::move(body);
+    return r;
+}
+
+HttpResponse methodNotAllowed(const char* allow) {
+    HttpResponse r = jsonError(405, "request", "method not allowed");
+    r.extraHeaders.emplace_back("Allow", allow);
     return r;
 }
 
@@ -41,9 +39,66 @@ bool hostAllowed(const std::string& host) {
     return name == "127.0.0.1" || name == "localhost";
 }
 
+// CSRF guard: POST mora nositi X-Lusql-Request: 1 (custom zaglavlje tjera preglednik na preflight).
+bool csrfOk(const HttpRequest& req) {
+    const std::string* h = req.header("x-lusql-request");
+    return h && *h == "1";
+}
+
+HttpResponse handleExecute(Engine& engine, const HttpRequest& req) {
+    const std::vector<StatementText> stmts = splitStatements(req.body);
+    std::vector<Result> results;
+    results.reserve(stmts.size());
+    // Semantika runScript: greška ne prekida skriptu; pozicije su apsolutne u tijelu.
+    for (const StatementText& s : stmts)
+        results.push_back(engine.execute(s.text, s.start));
+    return jsonOk(executeResponseJson(stmts, results));
+}
+
+HttpResponse handlePlan(Engine& engine, const HttpRequest& req) {
+    const std::vector<StatementText> stmts = splitStatements(req.body);
+    if (stmts.size() != 1)
+        return jsonError(400, "request", "plan takes exactly one statement");
+    return jsonOk(planJson(engine.explain(stmts[0].text, stmts[0].start)));
+}
+
+HttpResponse handleSchema(Engine& engine, const HttpRequest& req) {
+    auto params = parseQuery(req.query);
+    if (!params)
+        return jsonError(400, "request", "malformed query string");
+    const std::string* name = nullptr;
+    for (const auto& [k, v] : *params) {
+        if (k == "t") {
+            name = &v; // ako se t ponovi, vrijedi prvi
+            break;
+        }
+    }
+    if (!name)
+        return jsonError(400, "request", "missing query parameter t");
+    OrError<TableInfo> info = engine.describe(*name);
+    if (const auto* t = std::get_if<TableInfo>(&info))
+        return jsonOk(tableInfoJson(*t));
+    const Error& e = std::get<Error>(info);
+    HttpResponse r;
+    r.status = 404;
+    r.body = requestErrorJson(errorKindName(e.kind), e.message);
+    return r;
+}
+
+HttpResponse handleIndex() {
+    HttpResponse r;
+    r.contentType = "text/html; charset=utf-8";
+    r.body = std::string(indexHtml());
+    r.extraHeaders.emplace_back("Content-Security-Policy",
+                                "default-src 'none'; script-src 'unsafe-inline'; "
+                                "style-src 'unsafe-inline'; connect-src 'self'; "
+                                "img-src data:");
+    return r;
+}
+
 } // namespace
 
-HttpResponse handle(Engine& /*engine*/, const HttpRequest& req) {
+HttpResponse handle(Engine& engine, const HttpRequest& req) {
     try {
         const std::string* host = req.header("host");
         if (!host)
@@ -51,20 +106,25 @@ HttpResponse handle(Engine& /*engine*/, const HttpRequest& req) {
         if (!hostAllowed(*host))
             return jsonError(403, "request", "forbidden Host");
 
-        if (req.path == "/" || req.path == "/index.html") {
-            if (req.method != "GET") {
-                HttpResponse r = jsonError(405, "request", "method not allowed");
-                r.extraHeaders.emplace_back("Allow", "GET");
-                return r;
-            }
-            HttpResponse r;
-            r.contentType = "text/html; charset=utf-8";
-            r.body = kPlaceholderHtml;
-            r.extraHeaders.emplace_back("Content-Security-Policy",
-                                        "default-src 'none'; script-src 'unsafe-inline'; "
-                                        "style-src 'unsafe-inline'; connect-src 'self'; "
-                                        "img-src data:");
-            return r;
+        const bool isGet = req.method == "GET";
+        const bool isPost = req.method == "POST";
+
+        if (req.path == "/" || req.path == "/index.html")
+            return isGet ? handleIndex() : methodNotAllowed("GET");
+
+        if (req.path == "/tables")
+            return isGet ? jsonOk(tableListJson(engine.tables())) : methodNotAllowed("GET");
+        if (req.path == "/schema")
+            return isGet ? handleSchema(engine, req) : methodNotAllowed("GET");
+        if (req.path == "/stats")
+            return isGet ? jsonOk(statsJson(engine.storageStats())) : methodNotAllowed("GET");
+
+        if (req.path == "/execute" || req.path == "/plan") {
+            if (!isPost)
+                return methodNotAllowed("POST");
+            if (!csrfOk(req))
+                return jsonError(403, "request", "missing X-Lusql-Request header");
+            return req.path == "/execute" ? handleExecute(engine, req) : handlePlan(engine, req);
         }
         return jsonError(404, "request", "not found");
     } catch (const std::exception& e) {

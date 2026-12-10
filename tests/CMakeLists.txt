@@ -76,8 +76,10 @@ add_executable(lusql_tests
   unit/tri_test.cpp
   unit/type_test.cpp
   unit/ui_http_test.cpp
+  unit/ui_index_html_test.cpp
   unit/ui_json_test.cpp
   unit/ui_router_test.cpp
+  unit/ui_serialize_test.cpp
   unit/ui_server_test.cpp
   unit/ui_url_test.cpp
   unit/value_test.cpp
