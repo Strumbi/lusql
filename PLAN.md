@@ -289,7 +289,7 @@ lusql/
 - [x] 1. `lusql --serve [port] [--db dir]` pokreće minimalni HTTP server (POSIX socketi, jedan thread, bez vanjskih biblioteka).
 - [x] 2. Endpointi: `POST /execute` (SQL → JSON rezultat), `GET /tables`, `GET /schema?t=`, `POST /plan`, statični `index.html` ugrađen u binarnu datoteku.
 - [x] 3. Frontend (vanilla HTML/JS): editor upita, gumb Run (Ctrl+Enter), učitavanje `.sql` datoteke, rezultat kao HTML tablica, greške kao crvena poruka, bočna traka s tablicama/shemama, prikaz plana kao stabla, prikaz statistike buffer poola.
-- [ ] 4. UI sloj samo poziva `engine.execute()` / `explain()` i serijalizira `Result` u JSON — **nikakva logika enginea**.
+- [x] 4. UI sloj samo poziva `engine.execute()` / `explain()` i serijalizira `Result` u JSON — **nikakva logika enginea**.
 
 **Gotovo kad:** demo skripta se može učitati i izvršiti kroz UI, prikazuju se rezultati, greške, sheme i plan.
 

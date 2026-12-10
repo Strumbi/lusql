@@ -1928,3 +1928,26 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
   - **Ponašanje sučelja u pregledniku nije izvršeno ni vidjeno.** Nijedan agent nije pokrenuo JS. Statički testovi dokazuju samo da su uzorci prisutni u izvoru, **ne** da sučelje radi.
   - **Neprovjereno:** renderiranje tablica, grešaka i plana; Ctrl/Cmd+Enter; selekcija; `FileReader` i uklanjanje BOM-a; `<details>` i lijeni dohvat sheme; izgled i CSS; `disabled` stanje gumba; radi li inline `<script>`/`<style>` unutar CSP-a koji server šalje.
 - **Otvoreno / sljedeće:** ručnu provjeru u pregledniku mora napraviti korisnik. README i `docs/` ažuriraju se na kraju faze.
+
+## 2026-12-10 — Faza 12, korak 12.4: UI sloj bez logike enginea (mehanička provjera ovisnosti)
+- **Što je napravljeno:** u `tests/CMakeLists.txt` dodana su četiri ctesta po obrascu postojećih `*_deps` parova, svi preko `tests/check_module_deps.cmake`:
+  - `ui_deps`: `DIR=src/ui`, `ALLOWED` prazno, `ALLOWED_PREFIXES=ui/|lusql/`. UI ne smije uključiti ni `cli/`.
+  - `ui_deps_selftest` nad `tests/fixtures/deps/ui_bad/bad.h`, `PASS_REGULAR_EXPRESSION "ui krši ovisnosti: 3 nedopuštenih includea"`.
+  - `cli_deps`: `DIR=src/cli`, `ALLOWED_PREFIXES=cli/|lusql/|ui/`.
+  - `cli_deps_selftest` nad `tests/fixtures/deps/cli_bad/bad.h`, ista mehanika.
+- **Ključne odluke i zašto:**
+  - **Tekstualna provjera, a ne linker:** `lusql_core` je statička biblioteka internih simbola, pa bi include internog headera prošao link bez greške. Bez ovih testova invarijanta §11 (UI samo poziva `engine.execute()` / `explain()` i serijalizira `Result`) ne bi bila mehanički branjena.
+  - **Negativni dokaz ne mutira `src/`:** oba selftesta rade nad trajnim fixtureima. `ui_bad/bad.h` sadrži nedopuštene `executor/select.h`, `common/compare.h`, `cli/format.h`; `cli_bad/bad.h` sadrži `executor/select.h`, `common/compare.h`, `engine/ddl.h`. Uz njih su dopušteni includeovi koji se ne smiju brojati.
+  - **Stvarno stanje (grep):** `src/ui/*` (13 datoteka) uključuje samo `ui/` i `lusql/`; `src/cli/*` (5 datoteka) samo `cli/`, `lusql/` i `ui/`. Nema prekršaja.
+- **Testovi:** suite **2071 → 2075 prošlih, 0 palih** (+4). `ctest -R deps` daje 17/17, uključujući 13 postojećih parova.
+- **Otvoreno / sljedeće:** vidi zaključak faze ispod.
+
+### Zaključak faze 12 — Grafičko sučelje (§11)
+- **Opseg:** 4 koraka, 4 commita, uz zaseban popravak testne infrastrukture (`84aa28b`, `posix_spawn`). Suite je kroz fazu narastao **1914 → 2075**.
+- **Rezultat:** web konzola `lusql --serve [port]` nad POSIX socketima bez ijedne vanjske ovisnosti, šest HTTP ruta, vlastiti JSON serijalizator, ugrađeni `index.html` i frontend u vanilla JS-u. UI sloj ne sadrži logiku enginea, što sada brane `ui_deps` i `cli_deps`.
+- **Najvažnije otvoreno: ponašanje sučelja u pregledniku nije izvršeno ni vidjeno ni u jednom koraku.** Nijedan agent nije pokrenuo JS; statički testovi dokazuju samo da su uzorci prisutni u izvoru. Ručnu provjeru mora napraviti korisnik: `./build/lusql --serve`, pa otvoriti ispisanu adresu.
+- **Ostalo otvoreno:**
+  - Popravak `posix_spawn` treba potvrdu kroz više punih pokretanja i na Linux CI-ju.
+  - Pozicije grešaka pri izvršavanju selekcije relativne su na selekciju, ne na cijeli editor.
+  - `ulimit_pool` još nije izvršen ni na jednoj stvarnoj konfiguraciji (naslijeđeno iz faze 11).
+  - README i `docs/` ažuriraju se u fazi 13 (korak 13.4).

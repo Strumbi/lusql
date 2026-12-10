@@ -253,6 +253,44 @@ add_test(NAME public_api_deps_selftest
 set_tests_properties(public_api_deps_selftest PROPERTIES
   PASS_REGULAR_EXPRESSION "public_api krši ovisnosti: 3 nedopuštenih includea")
 
+# Korak 12.4: UI sloj samo poziva Engine preko javnog API-ja i serijalizira Result u JSON — nikakva
+# logika enginea. Dopušteno je samo ui/ i lusql/ (ALLOWED prazan; ni cli/, ni common/). Tekstualna
+# provjera je nužna jer linker ne pomaže: lusql_core je statička biblioteka internih simbola pa bi
+# include internog headera prošao link bez greške.
+add_test(NAME ui_deps
+  COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/ui
+          -DMODULE=ui
+          "-DALLOWED="
+          "-DALLOWED_PREFIXES=ui/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+
+# Dokaz da ui_deps može pasti (tests/fixtures/deps/ui_bad/bad.h, 3 nedopuštena includea).
+add_test(NAME ui_deps_selftest
+  COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/deps/ui_bad
+          -DMODULE=ui
+          "-DALLOWED="
+          "-DALLOWED_PREFIXES=ui/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+set_tests_properties(ui_deps_selftest PROPERTIES
+  PASS_REGULAR_EXPRESSION "ui krši ovisnosti: 3 nedopuštenih includea")
+
+# CLI smije koristiti cli/, lusql/ i ui/ (naredba za web konzolu), ali ne unutrašnjost enginea.
+add_test(NAME cli_deps
+  COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/cli
+          -DMODULE=cli
+          "-DALLOWED="
+          "-DALLOWED_PREFIXES=cli/|lusql/|ui/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+
+add_test(NAME cli_deps_selftest
+  COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/deps/cli_bad
+          -DMODULE=cli
+          "-DALLOWED="
+          "-DALLOWED_PREFIXES=cli/|lusql/|ui/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+set_tests_properties(cli_deps_selftest PROPERTIES
+  PASS_REGULAR_EXPRESSION "cli krši ovisnosti: 3 nedopuštenih includea")
+
 # Kompilacijski dokaz samodostatnosti javnog headera: nema src/ u include pathu (lusql::core
 # izlaže samo include/), uključuje samo <lusql/engine.h>.
 add_executable(lusql_public_api_check public_api/check.cpp)
