@@ -82,6 +82,13 @@ else
   esac
   [[ "$resp" == *"Content-Type: text/html"* ]] && ok "GET / je text/html" || bad "GET / nije text/html"
 
+  # Tijelo GET / je ugradjeni frontend (a ne datoteka s diska): sadrzi sve id-eve.
+  missing=
+  for id in editor run explain file results tables plan stats; do
+    [[ "$resp" == *"id=\"$id\""* ]] || missing="$missing $id"
+  done
+  [ -z "$missing" ] && ok "GET / tijelo sadrzi sve id-eve frontenda" || bad "GET / tijelu nedostaju id-evi:$missing"
+
   resp=$(http "$portA" "GET /nema HTTP/1.1\r\nHost: localhost:$portA\r\n\r\n")
   [[ "$resp" == "HTTP/1.1 404 Not Found"* ]] && ok "GET /nema -> 404" || bad "GET /nema nije 404: $resp"
 

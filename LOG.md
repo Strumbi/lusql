@@ -1910,3 +1910,21 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
 - **Ispravak ranijeg zaključka:** orkestratorov `git stash` bisect (crash testovi 17/17 bez koraka 12.3, pad s njim) **nije dokaz uzročnosti**. Pad je nasumičan, pa je korelacija bila preslaba za zaključak.
 - **Testovi / mjerenja:** pad je nasumičan i rijedak: prije popravka `--gtest_repeat=40` nije pao nijednom, `ctest -R ControlNoCrash` 0/5, `ctest -R CrashTest` 0/15, ali se pad dogodio u 1 od 2 pokretanja punog suitea. Nakon popravka orkestrator je pokrenuo puni suite dvaput: 100% od 2071 oba puta, bez ijednog novog crash reporta (broj reportova ostao 16). Zbog rijetkosti pada to **nije dokaz**, nego indikacija.
 - **Otvoreno / sljedeće:** popravak treba potvrditi kroz više punih pokretanja tijekom vremena i na CI-ju (Linux).
+
+## 2026-12-10 — Faza 12, korak 12.3: Frontend (vanilla HTML/JS)
+- **Što je napravljeno:**
+  - Izmijenjena je **samo** `src/ui/index.html` (minimalan → puni frontend). C++ i CMake nisu dirani, a Engine API nije trebao promjenu.
+  - Sve je u jednoj datoteci, inline CSS i JS, **bez vanjskih resursa** (nema CDN-a, fontova ni slika s mreže).
+  - Elementi: `#editor` (textarea), `#run` i `#explain` (Ctrl+Enter i Cmd+Enter; izvršava se **selekcija ako postoji**, inače cijeli editor), `#file` (`accept=".sql"`, `FileReader` UTF-8, uklanja BOM), `#results`, `#tables` (`<details>` po tablici, shema se dohvaća lijeno pri prvom otvaranju preko `/schema?t=` + `encodeURIComponent`), `#plan` (`<pre>`), `#stats`.
+  - Prikaz: RowSet kao `<table>` (INTEGER i DOUBLE desno, poravnanje iz `columns[].type`; NULL sivo kurzivom), „(N rows)", pri rezanju „showing N of M rows"; `affected` → „N rows affected"; `ok` → „OK"; SQL greška → crveni blok s `kind`, porukom i pozicijom. Greške zahtjeva (4xx/5xx, mrežni ispad, neparsabilan odgovor) prikazuju se istim crvenim blokom.
+  - Nakon svakog `/execute` osvježavaju se `/tables` i `/stats`; gumbi su onemogućeni dok zahtjev traje.
+- **Ključne odluke i zašto:**
+  - **DOM se gradi samo kroz `createElement` i `textContent`.** Nema `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `eval(` ni `document.write`: podaci iz baze ulaze u DOM, pa je `textContent` jedina sigurna putanja.
+  - **Plan se ne parsira na klijentu**, nego ide u `<pre>` kao `textContent`. Parsiranje bi dupliciralo znanje o formatu plana iz §6 i prekršilo §11 (logika nije u sučelju).
+  - **Popravak tijekom koraka:** `run()` briše `#plan`, a `explain()` briše `#results` i `#plan`. Prije toga je uz svježe rezultate ostajao plan **prethodnog** upita bez oznake da je zastario, pa se mogao pročitati kao plan prikazanog upita.
+  - **Pozicije grešaka pri izvršavanju selekcije su relativne na selekciju**, a ne na cijeli editor, jer `/execute` ne prima pomak. Svjesna odluka: mijenjanje HTTP ugovora zbog toga nije opravdano u ovom koraku.
+- **Testovi:** suite **2062 → 2071 prošlih, 0 palih** (+9). `UiIndexHtml` je s 4 narastao na 13 testova; `tests/ui_serve.sh` provjerava da tijelo `GET /` sadrži svih 8 id-eva (dokaz da se poslužuje **ugrađena** verzija, a ne datoteka s diska). Statičke provjere nad ugrađenim `indexHtml()`: odsutnost zabranjenih konstrukcija i vanjskih resursa (`src=`, `@import`, `stylesheet`, `url(`, `new Function`, `XMLHttpRequest`), točno jedan `<script>` i jedan `<style>`, svih 8 id-eva točno jednom, prisutnost ugovornih uzoraka (`X-Lusql-Request`, rute, `encodeURIComponent`, `readAsText`, `0xFEFF`, `ctrlKey`/`metaKey`, `selectionStart`) te da `run`/`explain` brišu elemente **prije** slanja zahtjeva.
+- **Poznata ograničenja (važno):**
+  - **Ponašanje sučelja u pregledniku nije izvršeno ni vidjeno.** Nijedan agent nije pokrenuo JS. Statički testovi dokazuju samo da su uzorci prisutni u izvoru, **ne** da sučelje radi.
+  - **Neprovjereno:** renderiranje tablica, grešaka i plana; Ctrl/Cmd+Enter; selekcija; `FileReader` i uklanjanje BOM-a; `<details>` i lijeni dohvat sheme; izgled i CSS; `disabled` stanje gumba; radi li inline `<script>`/`<style>` unutar CSP-a koji server šalje.
+- **Otvoreno / sljedeće:** ručnu provjeru u pregledniku mora napraviti korisnik. README i `docs/` ažuriraju se na kraju faze.
