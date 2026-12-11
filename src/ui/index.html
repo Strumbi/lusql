@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lusql web console</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; color: #1b1f24; background: #f6f8fa;
+         display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 8px 14px; background: #24292f; color: #fff; display: flex; align-items: baseline; gap: 12px; }
+  header h1 { margin: 0; font-size: 16px; }
+  header span { font-size: 12px; opacity: .7; }
+  #layout { flex: 1; display: flex; min-height: 0; }
+  aside { width: 240px; border-right: 1px solid #d0d7de; background: #fff; padding: 10px; overflow: auto; }
+  aside h2, #main h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: #57606a; margin: 12px 0 6px; }
+  aside h2:first-child { margin-top: 0; }
+  #main { flex: 1; padding: 10px 14px; overflow: auto; min-width: 0; }
+  #editor { width: 100%; height: 180px; font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace;
+            padding: 8px; border: 1px solid #d0d7de; border-radius: 4px; resize: vertical; tab-size: 2; }
+  #toolbar { margin: 8px 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button { padding: 5px 14px; border: 1px solid #1f6feb; background: #1f6feb; color: #fff; border-radius: 4px; cursor: pointer; }
+  button.secondary { background: #fff; color: #1f6feb; }
+  button:disabled { opacity: .5; cursor: default; }
+  .hint { color: #57606a; font-size: 12px; }
+  .block { background: #fff; border: 1px solid #d0d7de; border-radius: 4px; margin: 8px 0; padding: 8px; overflow-x: auto; }
+  .block .sql { font: 12px ui-monospace, Menlo, Consolas, monospace; color: #57606a; white-space: pre-wrap;
+                margin: 0 0 6px; max-height: 4.5em; overflow: hidden; }
+  .block .meta { font-size: 12px; color: #57606a; margin-top: 4px; }
+  .block.err { border-color: #cf222e; background: #fff1f0; }
+  .block.err .errmsg { color: #cf222e; font-weight: 600; white-space: pre-wrap; }
+  .kind { display: inline-block; padding: 0 6px; margin-right: 6px; border-radius: 3px; background: #cf222e; color: #fff; font-size: 12px; }
+  table { border-collapse: collapse; font: 13px ui-monospace, Menlo, Consolas, monospace; }
+  th, td { border: 1px solid #d0d7de; padding: 2px 8px; text-align: left; white-space: pre; }
+  th { background: #eaeef2; }
+  th small { color: #57606a; font-weight: normal; margin-left: 4px; }
+  td.num, th.num { text-align: right; }
+  td.null { color: #8c959f; font-style: italic; }
+  .notice { color: #9a6700; font-size: 12px; margin-top: 4px; }
+  #plan { background: #fff; border: 1px solid #d0d7de; border-radius: 4px; padding: 8px; margin: 0; overflow-x: auto;
+          font: 13px/1.3 ui-monospace, Menlo, Consolas, monospace; min-height: 2em; }
+  #stats { font-size: 12px; }
+  #stats table { font-size: 12px; }
+  #tables details { margin: 2px 0; }
+  #tables summary { cursor: pointer; font-weight: 600; }
+  #tables ul { margin: 2px 0 6px; padding-left: 18px; font: 12px ui-monospace, Menlo, Consolas, monospace; }
+  #tables .idx { color: #57606a; }
+</style>
+</head>
+<body>
+<header><h1>lusql</h1><span>web console</span></header>
+<div id="layout">
+  <aside>
+    <h2>Tables</h2>
+    <div id="tables"></div>
+    <h2>Buffer pool</h2>
+    <div id="stats"></div>
+  </aside>
+  <div id="main">
+    <textarea id="editor" spellcheck="false" placeholder="Type SQL here. Statements end with ';'."></textarea>
+    <div id="toolbar">
+      <button id="run" type="button">Run</button>
+      <button id="explain" type="button" class="secondary">Explain</button>
+      <input type="file" id="file" accept=".sql">
+      <span class="hint">Ctrl+Enter / Cmd+Enter runs the selection, or the whole editor if nothing is selected.</span>
+    </div>
+    <h2>Results</h2>
+    <div id="results"></div>
+    <h2>Plan</h2>
+    <pre id="plan"></pre>
+  </div>
+</div>
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+  var editor = $('editor'), runBtn = $('run'), explainBtn = $('explain'), fileInput = $('file');
+  var resultsEl = $('results'), tablesEl = $('tables'), planEl = $('plan'), statsEl = $('stats');
+  var busy = false;
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) { e.className = cls; }
+    if (text !== undefined && text !== null) { e.textContent = String(text); }
+    return e;
+  }
+  function clear(node) {
+    while (node.firstChild) { node.removeChild(node.firstChild); }
+  }
+
+  // Server calls. POST body is raw SQL; the custom header is required (CSRF guard).
+  // Resolves to {status, body} where body is parsed JSON, or a synthetic error object.
+  function call(method, url, sql) {
+    var opts = { method: method, headers: {} };
+    if (method === 'POST') {
+      opts.headers['X-Lusql-Request'] = '1';
+      opts.headers['Content-Type'] = 'text/plain; charset=utf-8';
+      opts.body = sql;
+    }
+    return fetch(url, opts).then(function (resp) {
+      return resp.text().then(function (txt) {
+        var body;
+        try { body = JSON.parse(txt); }
+        catch (e) { body = { error: { kind: 'request', message: 'invalid response (HTTP ' + resp.status + ')', pos: null } }; }
+        return { status: resp.status, body: body };
+      });
+    }, function (e) {
+      return { status: 0, body: { error: { kind: 'request', message: 'cannot reach server: ' + e.message, pos: null } } };
+    });
+  }
+
+  function errorBlock(err, sql, start) {
+    var b = el('div', 'block err');
+    if (sql) { b.appendChild(el('pre', 'sql', sql)); }
+    var m = el('div', 'errmsg');
+    m.appendChild(el('span', 'kind', err && err.kind ? err.kind : 'error'));
+    m.appendChild(document.createTextNode(err && err.message ? err.message : 'unknown error'));
+    b.appendChild(m);
+    if (err && err.pos) {
+      b.appendChild(el('div', 'meta', 'at line ' + err.pos.line + ', column ' + err.pos.column));
+    } else if (start) {
+      b.appendChild(el('div', 'meta', 'statement starts at line ' + start.line + ', column ' + start.column));
+    }
+    return b;
+  }
+
+  function isNumeric(type) { return type === 'INTEGER' || type === 'DOUBLE'; }
+
+  function rowsTable(res) {
+    var t = el('table');
+    var thead = el('thead'), hr = el('tr');
+    var cols = res.columns || [];
+    cols.forEach(function (c) {
+      var th = el('th', isNumeric(c.type) ? 'num' : '', c.name);
+      th.appendChild(el('small', '', c.type));
+      hr.appendChild(th);
+    });
+    thead.appendChild(hr);
+    t.appendChild(thead);
+    var tbody = el('tbody');
+    (res.rows || []).forEach(function (row) {
+      var tr = el('tr');
+      row.forEach(function (cell, i) {
+        var td;
+        if (cell === null) {
+          td = el('td', 'null', 'NULL');
+        } else {
+          td = el('td', cols[i] && isNumeric(cols[i].type) ? 'num' : '', cell);
+        }
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    t.appendChild(tbody);
+    return t;
+  }
+
+  function resultBlock(item) {
+    var r = item.result || {};
+    if (r.type === 'error') { return errorBlock(r.error, item.sql, item.start); }
+    var b = el('div', 'block');
+    b.appendChild(el('pre', 'sql', item.sql));
+    if (r.type === 'rows') {
+      b.appendChild(rowsTable(r));
+      var shown = (r.rows || []).length;
+      b.appendChild(el('div', 'meta', '(' + r.rowCount + (r.rowCount === 1 ? ' row)' : ' rows)')));
+      if (r.truncated) {
+        b.appendChild(el('div', 'notice', 'showing ' + shown + ' of ' + r.rowCount + ' rows'));
+      }
+    } else if (r.type === 'affected') {
+      b.appendChild(el('div', '', r.count + (r.count === 1 ? ' row affected' : ' rows affected')));
+    } else if (r.type === 'ok') {
+      b.appendChild(el('div', '', 'OK'));
+    } else {
+      b.appendChild(el('div', '', 'unknown result type'));
+    }
+    return b;
+  }
+
+  function renderResults(body, status) {
+    clear(resultsEl);
+    if (body.error) {
+      resultsEl.appendChild(errorBlock(body.error));
+      return;
+    }
+    var list = body.results || [];
+    if (list.length === 0) {
+      resultsEl.appendChild(el('div', 'hint', 'No statements to execute.'));
+      return;
+    }
+    list.forEach(function (item) { resultsEl.appendChild(resultBlock(item)); });
+  }
+
+  // Text to run: the selection if there is one, otherwise the whole editor.
+  function currentSql() {
+    var s = editor.selectionStart, e = editor.selectionEnd;
+    if (typeof s === 'number' && e > s) { return editor.value.substring(s, e); }
+    return editor.value;
+  }
+
+  function setBusy(v) {
+    busy = v;
+    runBtn.disabled = v;
+    explainBtn.disabled = v;
+  }
+
+  function run() {
+    if (busy) { return; }
+    var sql = currentSql();
+    setBusy(true);
+    clear(planEl);   // a plan from a previous statement must not sit next to fresh results
+    call('POST', '/execute', sql).then(function (r) {
+      renderResults(r.body, r.status);
+      setBusy(false);
+      refreshTables();
+      refreshStats();
+    });
+  }
+
+  function explain() {
+    if (busy) { return; }
+    var sql = currentSql();
+    setBusy(true);
+    clear(resultsEl);   // results from a previous run must not sit next to a fresh plan
+    clear(planEl);
+    call('POST', '/plan', sql).then(function (r) {
+      var b = r.body;
+      clear(planEl);
+      if (b.type === 'plan') {
+        planEl.textContent = b.plan;   // shown verbatim; the client does not interpret the plan format
+      } else {
+        var err = b.error || {};
+        planEl.textContent = 'error: ' + (err.message || 'unknown error');
+      }
+      setBusy(false);
+    });
+  }
+
+  function refreshTables() {
+    call('GET', '/tables').then(function (r) {
+      clear(tablesEl);
+      if (r.body.error) {
+        tablesEl.appendChild(el('div', 'hint', r.body.error.message));
+        return;
+      }
+      var names = r.body.tables || [];
+      if (names.length === 0) {
+        tablesEl.appendChild(el('div', 'hint', 'no tables'));
+        return;
+      }
+      names.forEach(function (name) { tablesEl.appendChild(tableEntry(name)); });
+    });
+  }
+
+  function tableEntry(name) {
+    var d = el('details');
+    d.appendChild(el('summary', '', name));
+    var body = el('div', 'hint', 'loading...');
+    d.appendChild(body);
+    d.addEventListener('toggle', function () {
+      if (!d.open) { return; }
+      call('GET', '/schema?t=' + encodeURIComponent(name)).then(function (r) {
+        clear(body);
+        body.className = '';
+        if (r.body.error) {
+          body.className = 'hint';
+          body.textContent = r.body.error.message;
+          return;
+        }
+        var ul = el('ul');
+        (r.body.columns || []).forEach(function (c) {
+          ul.appendChild(el('li', '', c.name + ' ' + c.type));
+        });
+        (r.body.indexes || []).forEach(function (ix) {
+          ul.appendChild(el('li', 'idx', 'index ' + ix.name + ' (' + ix.column + ') ' + ix.kind));
+        });
+        body.appendChild(ul);
+      });
+    });
+    return d;
+  }
+
+  function refreshStats() {
+    call('GET', '/stats').then(function (r) {
+      clear(statsEl);
+      if (r.body.error) {
+        statsEl.appendChild(el('div', 'hint', r.body.error.message));
+        return;
+      }
+      var p = r.body.pool;
+      if (!p) {
+        statsEl.appendChild(el('div', 'hint', 'in-memory storage (no buffer pool)'));
+        return;
+      }
+      var t = el('table');
+      ['capacity', 'resident', 'maxResident', 'dirty', 'hits', 'misses', 'evictions'].forEach(function (k) {
+        var tr = el('tr');
+        tr.appendChild(el('th', '', k));
+        tr.appendChild(el('td', 'num', p[k]));
+        t.appendChild(tr);
+      });
+      statsEl.appendChild(t);
+    });
+  }
+
+  runBtn.addEventListener('click', run);
+  explainBtn.addEventListener('click', explain);
+  editor.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+      ev.preventDefault();
+      run();
+    }
+  });
+
+  fileInput.addEventListener('change', function () {
+    var f = fileInput.files && fileInput.files[0];
+    if (!f) { return; }
+    var reader = new FileReader();
+    reader.onload = function () {
+      var text = String(reader.result);
+      if (text.charCodeAt(0) === 0xFEFF) { text = text.substring(1); }
+      editor.value = text;
+      fileInput.value = '';   // allow re-loading the same file
+    };
+    reader.onerror = function () {
+      clear(resultsEl);
+      resultsEl.appendChild(errorBlock({ kind: 'request', message: 'cannot read file' }));
+    };
+    reader.readAsText(f, 'UTF-8');
+  });
+
+  refreshTables();
+  refreshStats();
+})();
+</script>
+</body>
+</html>

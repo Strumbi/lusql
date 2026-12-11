@@ -75,12 +75,19 @@ add_executable(lusql_tests
   unit/tokenizer_test.cpp
   unit/tri_test.cpp
   unit/type_test.cpp
+  unit/ui_http_test.cpp
+  unit/ui_index_html_test.cpp
+  unit/ui_json_test.cpp
+  unit/ui_router_test.cpp
+  unit/ui_serialize_test.cpp
+  unit/ui_server_test.cpp
+  unit/ui_url_test.cpp
   unit/value_test.cpp
   persistence/big_data_test.cpp
   persistence/crash_test.cpp
 )
 target_include_directories(lusql_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(lusql_tests PRIVATE lusql::cli lusql::core lusql::warnings GTest::gtest_main)
+target_link_libraries(lusql_tests PRIVATE lusql::cli lusql::ui lusql::core lusql::warnings GTest::gtest_main)
 
 include(GoogleTest)
 gtest_discover_tests(lusql_tests)
@@ -105,6 +112,10 @@ set_tests_properties(ulimit_pool PROPERTIES SKIP_RETURN_CODE 77)
 # Faza 10 (10.6): izlazni kodovi binarke (0 / 1 / 2) i --db.
 add_test(NAME cli_exit_codes
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli_exit_codes.sh $<TARGET_FILE:lusql>)
+# Faza 12 (12.1): web konzola end-to-end (lusql --serve 0, /dev/tcp, SIGTERM/SIGINT, flock).
+add_test(NAME ui_serve
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/ui_serve.sh $<TARGET_FILE:lusql>)
+set_tests_properties(ui_serve PROPERTIES TIMEOUT 120)
 add_custom_target(golden
   COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR}
   DEPENDS lusql USES_TERMINAL)
@@ -241,6 +252,44 @@ add_test(NAME public_api_deps_selftest
           -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
 set_tests_properties(public_api_deps_selftest PROPERTIES
   PASS_REGULAR_EXPRESSION "public_api krši ovisnosti: 3 nedopuštenih includea")
+
+# Korak 12.4: UI sloj samo poziva Engine preko javnog API-ja i serijalizira Result u JSON — nikakva
+# logika enginea. Dopušteno je samo ui/ i lusql/ (ALLOWED prazan; ni cli/, ni common/). Tekstualna
+# provjera je nužna jer linker ne pomaže: lusql_core je statička biblioteka internih simbola pa bi
+# include internog headera prošao link bez greške.
+add_test(NAME ui_deps
+  COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/ui
+          -DMODULE=ui
+          "-DALLOWED="
+          "-DALLOWED_PREFIXES=ui/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+
+# Dokaz da ui_deps može pasti (tests/fixtures/deps/ui_bad/bad.h, 3 nedopuštena includea).
+add_test(NAME ui_deps_selftest
+  COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/deps/ui_bad
+          -DMODULE=ui
+          "-DALLOWED="
+          "-DALLOWED_PREFIXES=ui/|lusql/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+set_tests_properties(ui_deps_selftest PROPERTIES
+  PASS_REGULAR_EXPRESSION "ui krši ovisnosti: 3 nedopuštenih includea")
+
+# CLI smije koristiti cli/, lusql/ i ui/ (naredba za web konzolu), ali ne unutrašnjost enginea.
+add_test(NAME cli_deps
+  COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/cli
+          -DMODULE=cli
+          "-DALLOWED="
+          "-DALLOWED_PREFIXES=cli/|lusql/|ui/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+
+add_test(NAME cli_deps_selftest
+  COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/deps/cli_bad
+          -DMODULE=cli
+          "-DALLOWED="
+          "-DALLOWED_PREFIXES=cli/|lusql/|ui/"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps.cmake)
+set_tests_properties(cli_deps_selftest PROPERTIES
+  PASS_REGULAR_EXPRESSION "cli krši ovisnosti: 3 nedopuštenih includea")
 
 # Kompilacijski dokaz samodostatnosti javnog headera: nema src/ u include pathu (lusql::core
 # izlaže samo include/), uključuje samo <lusql/engine.h>.

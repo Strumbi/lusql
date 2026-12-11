@@ -1,7 +1,10 @@
+#include <signal.h>
 #include <unistd.h>
 
 #include <charconv>
+#include <csignal>
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -10,15 +13,33 @@
 #include "cli/repl.h"
 #include "lusql/engine.h"
 #include "lusql/error.h"
+#include "ui/console.h"
 
 namespace {
 
 void usage(std::ostream& os) {
-    os << "usage: lusql [--db <dir> [--pool <pages>]] [<script.sql>]\n"
+    os << "usage: lusql [--db <dir> [--pool <pages>]] [--serve [<port>] | <script.sql>]\n"
           "  no arguments     interactive REPL (in-memory database)\n"
           "  <script.sql>     execute every statement in the file\n"
+          "  --serve [port]   web console on http://127.0.0.1:<port>/ (default 8765; 0 = any free\n"
+          "                   port; an all-digits argument after --serve is always a port)\n"
           "  --db <dir>       persistent database stored in <dir> (created if missing)\n"
           "  --pool <pages>   buffer pool size in pages, at least 8 (default 256; needs --db)\n";
+}
+
+volatile std::sig_atomic_t gStop = 0;
+
+void onStopSignal(int) {
+    gStop = 1;
+}
+
+bool isAllDigits(const char* s) {
+    if (*s == '\0')
+        return false;
+    for (; *s; ++s)
+        if (*s < '0' || *s > '9')
+            return false;
+    return true;
 }
 
 } // namespace
@@ -33,6 +54,8 @@ int main(int argc, char** argv) {
     bool havePool = false;
     std::size_t poolPages = 0;
     bool haveScript = false;
+    bool serve = false;
+    std::uint16_t servePort = 8765;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--db") {
@@ -60,6 +83,27 @@ int main(int argc, char** argv) {
             }
             poolPages = pages;
             havePool = true;
+        } else if (a == "--serve") {
+            if (serve) {
+                std::cerr << "error: --serve given more than once\n";
+                usage(std::cerr);
+                return 2;
+            }
+            serve = true;
+            // Port je iduća riječ samo ako se sastoji isključivo od znamenki.
+            if (i + 1 < argc && isAllDigits(argv[i + 1])) {
+                std::string v = argv[++i];
+                unsigned long n = 0;
+                bool ok = v.size() <= 5;
+                for (std::size_t k = 0; ok && k < v.size(); ++k)
+                    n = n * 10 + static_cast<unsigned long>(v[k] - '0');
+                if (!ok || n > 65535) {
+                    std::cerr << "error: --serve: expected a port 0-65535, got '" << v << "'\n";
+                    usage(std::cerr);
+                    return 2;
+                }
+                servePort = static_cast<std::uint16_t>(n);
+            }
         } else if (a == "-h" || a == "--help") {
             usage(std::cout);
             return 0;
@@ -75,6 +119,12 @@ int main(int argc, char** argv) {
             script = a;
             haveScript = true;
         }
+    }
+
+    if (serve && haveScript) {
+        std::cerr << "error: --serve cannot be combined with a script file\n";
+        usage(std::cerr);
+        return 2;
     }
 
     if (havePool && !haveDb) {
@@ -94,6 +144,16 @@ int main(int argc, char** argv) {
                 opts.poolPages = poolPages;
             return lusql::Engine::persistent(dbDir, opts);
         }();
+        if (serve) {
+            // Signali se postavljaju samo ovdje, bez SA_RESTART: poll() mora vratiti EINTR.
+            struct sigaction sa{};
+            sa.sa_handler = onStopSignal;
+            sigemptyset(&sa.sa_mask);
+            sa.sa_flags = 0;
+            sigaction(SIGINT, &sa, nullptr);
+            sigaction(SIGTERM, &sa, nullptr);
+            return lusql::ui::serveConsole(engine, servePort, gStop, std::cout, std::cerr);
+        }
         if (haveScript) {
             std::ifstream f(script, std::ios::binary);
             if (!f) {

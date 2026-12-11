@@ -22,6 +22,7 @@
 #include <mach-o/dyld.h>
 #endif
 #include <signal.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -543,13 +544,15 @@ class CrashTest : public ::testing::Test {
         fs::copy(pristine_, db_, fs::copy_options::recursive);
     }
 
-    // fork() + execve() istog test binarija s okolinom koja nosi LUSQL_CRASH_AT i opis posla.
-    // Zašto exec, a ne goli fork: pod ASan-om na macOS-u dijete forkano iz većeg procesa može
-    // umrijeti pri prvom malloc-u (_os_unfair_lock_corruption_abort u sanitizerovom StackStore),
-    // a ta smrt izgleda točno kao SIGKILL iz crashPoint-a (signal 9), pa bi test lažno prošao.
-    // Svježi proces nema naslijeđenih sanitizerovih lockova. Okolina se sastavlja u roditelju
-    // (dijete nakon fork() samo zove execve, bez alokacije); roditeljeva okolina ostaje čista.
-    // Vraća waitpid status (-1 ako fork/exec ne uspije).
+    // posix_spawn() istog test binarija s okolinom koja nosi LUSQL_CRASH_AT i opis posla.
+    // Zašto ne fork(), pa ni fork()+execve(): pod ASan-om na macOS-u pad nastaje UNUTAR samog
+    // fork()-a, u libSystem atfork handleru djeteta (_notify_fork_child -> calloc -> sanitizerov
+    // StackStore lock koji je u trenutku forka držala druga nit procesa, npr. ASan background
+    // thread): _os_unfair_lock_corruption_abort, signal 9. Dijete umre prije nego dođe do
+    // execve(), pa exec ne pomaže. Ta smrt izgleda točno kao SIGKILL iz crashPoint-a, pa bi
+    // killed() lažno prošao, a exitedClean() padao nasumično. posix_spawn na macOS-u ne izvršava
+    // atfork handlere u djetetu. Okolina se sastavlja u roditelju; roditeljeva ostaje čista.
+    // Vraća waitpid status (-1 ako spawn ne uspije).
     static int runJob(const std::string& crashAt, const std::string& job) {
         const std::string exe = selfExe();
         std::vector<std::string> env;
@@ -574,13 +577,9 @@ class CrashTest : public ::testing::Test {
         std::vector<char*> argv{
             const_cast<char*>(exe.c_str()), a1.data(), a2.data(), a3.data(), a4.data(), nullptr};
         std::fflush(nullptr);
-        const pid_t pid = ::fork();
-        if (pid < 0)
+        pid_t pid = 0;
+        if (::posix_spawn(&pid, exe.c_str(), nullptr, nullptr, argv.data(), envp.data()) != 0)
             return -1;
-        if (pid == 0) {
-            ::execve(exe.c_str(), argv.data(), envp.data());
-            ::_exit(127); // exec nije uspio
-        }
         int status = 0;
         if (::waitpid(pid, &status, 0) < 0)
             return -1;
@@ -611,8 +610,14 @@ class CrashTest : public ::testing::Test {
     static ::testing::AssertionResult exitedClean(int status) {
         if (status >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0)
             return ::testing::AssertionSuccess();
-        return ::testing::AssertionFailure()
-               << "child did not exit with 0 (status " << status << ")";
+        // Dekodiraj waitpid status (sirovi "9" je inače nečitljiv: SIGKILL, ne exit kod 9).
+        auto f = ::testing::AssertionFailure();
+        f << "child did not exit with 0 (status " << status << ")";
+        if (status >= 0 && WIFSIGNALED(status))
+            f << ": killed by signal " << WTERMSIG(status);
+        else if (status >= 0 && WIFEXITED(status))
+            f << ": exit code " << WEXITSTATUS(status);
+        return f;
     }
 
     fs::path journalPath() const { return db_ / dbdir::kJournalFile; }
