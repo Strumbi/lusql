@@ -603,6 +603,181 @@ if shutil.which("clang-format") and shutil.which("git") and \
 else:
     t("provjera formata: clang-format/git/.clang-format nisu dostupni — preskočeno", True)
 
+# --- 14. POPRAVAK 4.1: fantomske mete pisanja u ZATEČENIM zapisima -----------
+# Hook više ne bilježi ni razlomljene putanje ni izvore `cp`-a, ali zapisi iz koraka
+# 11b.4 i 11c.2 ih sadrže, a izvještaj ih čita iznova. Druga brava: meta koju same
+# naredbe runa opovrgavaju ne broji se. Rezana ili neraščlanjiva naredba NE dokazuje
+# ništa, pa se iz nje meta ne odbacuje.
+
+CP_IZVOR = ('cd "/put s razmacima/lusql" && rm -rf $S/neg && mkdir -p $S/neg && '
+            "cp -R CMakeLists.txt cmake include src tests bench $S/neg/ 2>/dev/null")
+CP_RAZLOMLJENA = ('S=/scratch; cp "/put s razmacima/5. semestar/AI agenti/x.cpp" '
+                  "$S/neg/tests/unit/x.cpp; cd $S/neg && cmake --build b")
+
+t("izvor `cp`-a nije meta pisanja (`cmake` iz koraka 11b.4)",
+   er.fantomske_mete(["cmake"], [CP_IZVOR]) == {"cmake"})
+t("fragment razlomljene putanje nije meta (`semestar/AI` iz koraka 11c.2)",
+   er.fantomske_mete(["semestar/AI"], [CP_RAZLOMLJENA]) == {"semestar/AI"})
+t("odredište `cp`-a ostaje meta",
+   er.fantomske_mete(["$S/neg/tests/unit/x.cpp"], [CP_RAZLOMLJENA]) == set())
+
+# Prave mete MORAJU preživjeti — inače gate tiho propušta pisanje izvan područja.
+for cmd, meta in [('cd "/put s razmacima" && ./alat > out.txt', "out.txt"),
+                  ('cd "/put s razmacima" && cat > docs/x.md <<EOF …EOF', "docs/x.md"),
+                  ('sed -i "" "s/a/b/" src/b.cpp', "src/b.cpp"),
+                  ("cp a.cpp dst/x.cpp", "dst/x.cpp"),
+                  ("tee tests/unit/x.cpp", "tests/unit/x.cpp"),
+                  ("python3 -c \"open('src/engine/ddl.cpp','w').write(x)\"",
+                   "src/engine/ddl.cpp")]:
+    t(f"NEG: `{meta}` je stvarna meta i ne smije se odbaciti",
+       er.fantomske_mete([meta], [cmd]) == set())
+
+t("NEG: meta koja se u naredbama ne spominje ostaje (naredba je rezana)",
+   er.fantomske_mete(["src/a.cpp"], ["git status --short"]) == set())
+t("NEG: bez naredbi se ništa ne odbacuje",
+   er.fantomske_mete(["src/a.cpp"], []) == set())
+t("NEG: meta iz neraščlanjivog repa ostaje",
+   er.fantomske_mete(["src/a.cpp"], ["echo 'nezatvoreno src/a.cpp"]) == set())
+
+st, _ = gate2({**pod_osnova, "files_written": [f"{REPO}/cmake"],
+               "files_shell_written": [f"{REPO}/cmake"], "bash_cmds": [CP_IZVOR]}, "područje")
+t("gate 'područje' ne pada na izvoru `cp`-a", st is True)
+st, _ = gate2({**pod_osnova, "files_written": [f"{REPO}/cmake"],
+               "files_shell_written": [f"{REPO}/cmake"],
+               "bash_cmds": [CD + "echo x > cmake"]}, "područje")
+t("NEG: stvarno pisanje u `cmake` i dalje obara područje", st is False)
+t("NEG: meta koju je napisao alat (Write/Edit) se ne odbacuje",
+   gate2({**pod_osnova, "files_written": [f"{REPO}/src/a.cpp"], "files_shell_written": [],
+          "bash_cmds": [CD + "clang-format --dry-run src/a.cpp"]}, "područje")[0] is False)
+
+# --- 15. POPRAVAK 4.2: provjera CI-ja je čitanje -----------------------------
+# Gate "testovi pokrenuti" padao je na runovima koji su bili čista provjera commita ili
+# PR-a (koraci 9a.3 i 12.1), gdje nema što pokrenuti: `gh run watch`, test-izrazi s
+# `$(git …)`, `2>&1` i filtri `awk`/`cat -et` obarali su izuzeće.
+
+
+def provjera(cmd):
+    return er.samo_git_provjera({"bash_cmds": [cmd], "files_written": [],
+                                 "files_shell_written": []})
+
+
+for cita in ['timeout 560 gh run watch 4850 --interval 60 >/dev/null 2>&1; '
+             'gh run view 4850 --json status,conclusion',
+             'gh pr checks 30 2>&1 | head -20',
+             'gh run list --branch faza-11 --limit 5 2>&1',
+             'gh api repos/Strumbi/lusql/actions/jobs/149/logs 2>&1 | grep -a passed | head',
+             'timeout 500 gh event listen --resource https://x/pull/30 --timeout 8m | tail -3',
+             'for i in 1 2 3; do s=$(gh run view 4850 --json status --jq .status); '
+             '[ "$s" = completed ] && break; sleep 60; done; gh run view 4850 --json status',
+             '[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] && echo SYNCED',
+             'test "$(git branch --show-current)" = main',
+             'echo "branch: $(git branch --show-current)"; git status --short',
+             'git show --stat HEAD | cat -et',
+             'git log -1 --pretty=%B | cat -A',
+             "git log -1 --pretty=%B | sed '/^$/d' | tail -n 1",
+             '[ "$(git log -1 --pretty=%B | sed \'/^$/d\' | tail -n 1)" = '
+             '"Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>" ] && echo EXACT',
+             "git status --short; awk '/Faza 9/{f=1} /Faza 10/{f=0} f' PLAN.md "
+             "| grep -nE '^(###|- \\[)' | cut -c1-90",
+             'git log -1 --format=%H; git status -sb | head -3']:
+    t(f"`{cita[:52]}…` je čitanje", provjera(CD + cita))
+
+# Proširenje NE smije propustiti ništa što mijenja stanje.
+for mutira in ['gh run rerun 4850', 'gh run cancel 4850', 'gh pr merge 30',
+               'gh pr create --fill', 'gh pr comment 30 --body x', 'gh pr edit 30',
+               'gh api repos/x/y/issues -X POST -f title=x',
+               'gh api repos/x/y/issues --method POST',
+               'gh run watch 4850 > out.txt',
+               'gh run watch 4850 &> out.txt',
+               'gh run watch 4850 >& out.txt',
+               'git status 2>> greske.log',
+               'echo "$(git status)" > out.txt',
+               'for i in 1 2; do rm -rf x; done',
+               '[ "$(touch f)" = x ]',
+               'git status; gh run view 4850 --json status | sed -i x f',
+               'git log | sed -n "w out"',
+               '[ -f x ] && ctest --test-dir build',
+               'git status; cmake -S . -B build']:
+    t(f"NEG: `{mutira[:50]}` nije čista provjera", not provjera(CD + mutira))
+
+t("NEG: bez ijedne git/gh naredbe to nije git provjera",
+   not provjera(CD + "cat LOG.md | head -20"))
+
+# `case` je jedina ključna riječ kojoj tijelo ostaje u istom segmentu (`_segmenti` reže
+# po `;`, a grana završava s `;;`), pa se ne smije tretirati kao prazan segment.
+for pise in ["case x in x) touch f;; esac",
+             "case $x in a) rm -rf d;; b) echo ok;; esac",
+             "case x in x) sed -i s/a/b/ f;; esac"]:
+    t(f"NEG: `git status; {pise}` ne smije proći kao provjera",
+       not provjera(CD + "git status; " + pise))
+
+for cita in ["for i in 1 2; do echo $i; done",
+             "if git diff --quiet; then echo clean; fi",
+             "while true; do sleep 1; done",
+             "for i in 1 2 3; do s=$(gh run view 1 --json status --jq .status); "
+             '[ "$s" = completed ] && break; sleep 60; done']:
+    t(f"`git status; {cita[:38]}…` i dalje prolazi", provjera(CD + "git status; " + cita))
+t("NEG: `for … do touch f; done` i dalje pada",
+   not provjera(CD + "git status; for i in 1 2; do touch f; done"))
+
+# Rupa iz prvog kruga ovog popravka (našao test-agent): pražnjenje dvostrukih navodnika
+# (uvedeno zbog `"Co-Authored-By: … <noreply@anthropic.com>"`) sakrilo je `>`, `|` i
+# `system(` unutar awk skripte, pa je awk koji PIŠE prolazio kao čista git provjera.
+# Skripta se u dvostruke navodnike stavlja jednako kao i u jednostruke, pa se naredbama
+# koje argument tumače kao program navodnici ne prazne.
+for pise in ['awk "{print > \\"f\\"}" x',
+             'awk "BEGIN{system(\\"touch f\\")}"',
+             'awk "{print | \\"tee f\\"}" x',
+             "awk '{print > \"f\"}' x",
+             "awk 'BEGIN{system(\"touch f\")}'",
+             'awk "{print}" f > out',
+             'awk -i inplace "{print}" f',
+             'sed "w out" f',
+             'sed "s/a/b/w out" f',
+             'sed -e "s/a/b/w out" f',
+             "sed 's/a/b/w out' f",
+             'sed -i "" "s/a/b/" f',
+             'sed --in-place "s/a/b/" f']:
+    t(f"NEG: `git status; {pise}` piše i ne smije proći",
+       not provjera(CD + "git status; " + pise))
+
+# Druga rupa istog kruga: `_sed_cita` je gledao samo `-i…` i slovo `w`, a GNU sed ima i
+# naredbu `e` (`sed "1e touch f"`) i zastavicu `s///e` — obje pokreću ljusku. Na macOS-u
+# (BSD sed) se ne vide, na CI-ju (GNU sed) rade. Zato je provjera prešla na WHITELIST
+# oblika skripte. Isto vrijedi za awk, koji ljusku pokreće i cijevi (`print | "naredba"`),
+# što `_SEGMENT_PISE_RE` ne vidi.
+for pise in ['sed "s/a/b/e" x', 'sed "1e touch f" x', "sed '1e touch f' x",
+             "sed 's/a/b/e' x", 'sed -e "s/a/b/e" x', 'sed -f prog.sed f',
+             "sed 's/a/b/' -i f", 'sed "r /etc/passwd" f', 'sed "W out" f',
+             'awk \'{print | "touch f"}\' x', 'awk \'{print "x" | "sh"}\' x',
+             'awk \'BEGIN{"id" | getline v}\'', 'awk -f prog.awk x',
+             'gh api repos/x -XPOST -ftitle=z', 'gh api repos/x --input b.json',
+             'gh api repos/x -X DELETE', 'gh run download 123']:
+    t(f"NEG: `git status; {pise}` izvršava ili piše i ne smije proći",
+       not provjera(CD + "git status; " + pise))
+
+# Zatečeni oblici (prolazili su i na HEAD-u, nisu uvedeni ovim krugom): čitajuća git
+# podnaredba koja kroz konfiguraciju ili zastavicu pokrene proizvoljnu naredbu.
+for pise in ["git -c core.pager='touch f' log", "git -ccore.pager=touch log",
+             "git -c alias.x='!touch f' log", "git grep -Oless foo",
+             "git ls-remote --upload-pack=touch .", "git --exec-path=/tmp/zlo status"]:
+    t(f"NEG: `{pise}` pokreće naredbu i nije čitanje", not provjera(CD + pise))
+
+# Pošteni filtri moraju i dalje prolaziti — inače popravak ubija izuzeće koje štiti.
+for cita in ["awk '/Faza 9/{f=1} /Faza 10/{f=0} f' PLAN.md",
+             'awk "{print \\$1}" PLAN.md | head -3',
+             "awk -F: '{print \\$1}' PLAN.md",
+             "sed -n '1,60p' PLAN.md",
+             "sed -n 148,156p docs/AGENTI.md",
+             "sed '/^$/d' PLAN.md | tail -n 1",
+             "sed 's/e/x/' PLAN.md",
+             "sed '/test/d' PLAN.md",
+             "sed 's/a/b/g;s/c/d/' PLAN.md",
+             "sed -e 's/a/b/' PLAN.md",
+             "git -c color.ui=false log --oneline -3",
+             "gh api repos/Strumbi/lusql/actions/jobs/149/logs | head"]:
+    t(f"`git status; {cita[:40]}…` je čitanje", provjera(CD + "git status; " + cita))
+
 # --- ispis -------------------------------------------------------------------
 
 palo = 0

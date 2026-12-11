@@ -1,6 +1,7 @@
 {
   "_opis": "Područja pisanja po agentu, izvedena iz 'Tvoje područje' u .claude/agents/*.md i iz strukture repozitorija u PLAN.md. Koristi ih .claude/tools/eval_report.py za gate 'područje'. Čitanje nije ograničeno — ograničeno je samo pisanje. Prazna lista znači da agent ne smije pisati nijednu datoteku (commit-agent radi samo git operacije).",
   "_cmakelists": "Root CMakeLists.txt je u području svakog implementatora, jer CLAUDE.md nalaže da novi .cpp ručno uđe u popis izvora lusql_core (izvori se ne skupljaju globom). Bez toga bi svaka faza tražila dodatni krug engine-agenta za tri retka. Odluka korisnika nakon faze 6; vidi LOG.md.",
+  "_github": ".github/ NEMA vlasnika i to je namjerno: CI se mijenja samo kroz /commit-orkestrator, pa je pad gatea 'područje' na izmjeni .github/ točan signal, a ne lažni pozitiv (engine-agent, korak 12.1). CLAUDE.md je u području docs-agenta, jer je dokumentacija radnog toka. Odluka korisnika i orkestratora nakon faze 12.",
   "engine-agent": [
     "src/common/",
     "src/analyzer/",
@@ -33,6 +34,7 @@
   "docs-agent": [
     "LOG.md",
     "README.md",
+    "CLAUDE.md",
     "docs/",
     "demo/"
   ],
