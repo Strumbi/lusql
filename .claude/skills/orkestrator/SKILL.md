@@ -51,6 +51,8 @@ relevantnim § zahtjeva i popisom postojećih datoteka. Preskoči ovo za čisto 
 | LOG.md, README, docs/, demo.sql | docs-agent |
 
 Neovisne podzadatke (npr. faza 3 i 6) smiješ pokrenuti paralelno, ali nikad dva agenta nad istim datotekama.
+Paralelni agenti ne dijele build direktorij: svakom zadaj svoj (`build/<ime-agenta>`), jer dva istovremena
+builda u istom direktoriju daju lažne padove testova. (Uvedeno nakon faze 12; vidi LOG.md.)
 
 **c) Testovi.** Delegiraj **test-agentu** pisanje testova iz stavke "Testovi" te faze i uputa
 implementatora, zatim build i pokretanje cijelog test suitea.

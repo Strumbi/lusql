@@ -15,12 +15,16 @@ Devet agenata u `.claude/agents/`. Sedam radi na projektu, dva mjere taj rad.
 | `storage-agent` | `src/catalog/`, `src/storage/`, `src/index/` | sonnet |
 | `ui-agent` | `src/cli/`, `src/ui/` | sonnet |
 | `test-agent` | `tests/`, `bench/` | sonnet |
-| `docs-agent` | `LOG.md`, `README.md`, `docs/`, `demo/` | sonnet |
+| `docs-agent` | `LOG.md`, `README.md`, `CLAUDE.md`, `docs/`, `demo/` | sonnet |
 | `commit-agent` | ništa (samo git operacije) | haiku |
 | `eval-agent` | ništa (ocjenjuje) | sonnet |
 | `learn-agent` | ništa (destilira lekcije) | sonnet |
 
 Ta su područja strojno čitljiva u `.claude/evals/areas.json` i iz njih se izvodi gate „područje".
+
+`.github/` **namjerno nema vlasnika**: CI se mijenja samo kroz `/commit-orkestrator`, pa je pad gatea
+„područje" na izmjeni CI-ja točan signal, a ne šum. Napomena stoji u `areas.json` pod ključem
+`_github` (ključeve koji počinju s `_` alat preskače).
 
 Orkestriraju ih skillovi u `.claude/skills/`: `/orkestrator` (implementacija), `/test-orkestrator`
 (provjera ispravnosti), `/commit-orkestrator` (manje promjene), `/eval` (izvještaj), `/uci` (učenje).
@@ -114,6 +118,24 @@ ne ulazi u „Ukupno palih gateova"; regresijski test čuva da nepoznat agent os
 Gate „područje" uspoređuje prefikse tako da `src/cli` (direktorij bez kose crte) pripada području
 `src/cli/`, a `CMakeLists.txt.bak` ne pripada području `CMakeLists.txt`; tokeni preusmjeravanja
 (`2>`, sadrže `<` ili `>`) nisu putanje.
+
+**Raščlanjivanje bash naredbi.** `eval_report.py` naredbe raščlanjuje `shlex`-om (`_tokeni`,
+`_segmenti`, `_izdvoji_subst`), a ne cijepanjem po razmaku. Funkcija `fantomske_mete()` odbacuje
+zabilježenu metu pisanja ako se u naredbi nigdje ne pojavljuje na mjestu mete; meta koja se u naredbi
+uopće ne spominje ili dolazi iz rezane naredbe ostaje (konzervativno pravilo).
+
+**Izuzetak `samo_git_provjera`.** Gate „testovi pokrenuti" za `test-agenta` ne pada (status `None`,
+„nije mjereno") kad je run čista provjera bez pisanja. Kao čitanje se priznaju: `git` čitajuće
+podnaredbe, `gh run watch/view/list`, `gh pr view/list/checks/diff/status`, `gh api` bez zastavica
+koje mijenjaju stanje, test-izrazi `[ "$(git …)" = … ]`, `for` petlje, dodjele iz supstitucije i
+filtri. Uvjeti: run mora sadržavati barem jednu `git`/`gh` naredbu, inače izuzetak ne vrijedi;
+backtick supstitucija (`` ` ` ``) odbija izuzetak u cijelosti, dok se `$( … )` provjerava iznutra.
+**Ne priznaju se** `gh run rerun`, `gh pr merge/create`, `gh api -X POST` ni `git push`.
+`awk` i `sed` nisu obični filtri nego interpreteri (primaju program), pa svaki ima vlastitu
+whitelist provjeru: `_sed_cita` + `_SED_SKRIPTA_RE` odbija `-i`, `w` i GNU naredbu `e`; `_awk_cita`
+odbija `|`, `>`, `system(`, `getline`, `close(`, `ENVIRON` i `-f`. `case` se smatra neraščlanjivim,
+jer `_segmenti` reže po `;` pa bi tijelo grane ostalo nepogledano. Odbijaju se i `git -c` s
+opasnim ključevima (`core.pager`, `alias.`, …) te `git grep -O`, `--exec-path` i `--upload-pack`.
 
 **Provjera stanja repozitorija, nije gate.** `eval_report.py` zasebno, u vlastitom odjeljku,
 pokreće `clang-format --dry-run -Werror` nad izmijenjenim i nepraćenim C++ datotekama. Nije gate jer
@@ -229,7 +251,7 @@ ima vlastiti samotest nad `.claude/hooks/tests/pretooluse_agent.json`.
   Štetu hvata provjera stanja `clang-format` u §4, neovisno o obliku naredbe.
 - **CI ne pokreće Python testove hookova** (`.github/workflows/ci.yml` radi C++ build, ctest i
   `clang-format`). Suitei `test_gate_izuzeca.py`, `test_bash_targets.py`,
-  `test_guard_agent_memory.py` i `test_guard_shell_writes.py` (ukupno 313 testova) pokreću se ručno.
+  `test_guard_agent_memory.py` i `test_guard_shell_writes.py` (ukupno 419 testova: 25 + 295 + 29 + 70) pokreću se ručno.
 - **Lažni pozitivi detekcije meta pisanja** (u `eval_capture.py`, iste obitelji kao `2>` i prefiks
   područja): (3) `cp|mv|install` s više izvora — odredište je sada **zadnji** operand segmenta
   (prednost ima `-t DEST`), a iza mete mora slijediti kraj segmenta; (4) putanja repoa sadrži razmake,
@@ -237,7 +259,16 @@ ima vlastiti samotest nad `.claude/hooks/tests/pretooluse_agent.json`.
   navodnik nije pojeden, odbacuje se kao nepouzdana. `BASH_WRITE_RES` je razdvojen na
   `BASH_AUTHOR_WRITE_RES` (sastavlja sadržaj; koristi i hook) i `BASH_MOVE_WRITE_RES`
   (premještanje/brisanje); njihov zbroj je isti kao prije.
-- `.claude/` nije ničije područje u `areas.json`, pa runovi koji rade na samim eval alatima dobivaju
+- **Brojka palih gateova nad zatečenim fondom:** ispravci iz prosinca 2026. spustili su je s 37 na 30,
+  a alat danas ispisuje 31. Razlika je jedan noviji run: test-agent je pri ispitivanju guard hooka
+  pokušao upisati `zz_probe_guard.cpp` u korijen repoa, hook je upis blokirao i datoteka nikad nije
+  nastala, ali gate „područje" pada na zabilježeni pokušaj. To nije regresija.
+- **Preostale rupe izuzetka `samo_git_provjera`** (postoje otprije, svjesno se ne diraju): izuzetak i
+  dalje priznaje process substitution (`cat <(touch f)`, `git diff <(touch f) x`) i
+  `git ls-remote "ext::touch f"`. Ozbiljnost je niska: izuzetak se koristi samo u gateu „testovi
+  pokrenuti" za `test-agenta` i pretvara FAIL u „nije mjereno"; ne zaobilazi gate „područje" ni
+  detekciju pisanja kroz shell.
+- Vlasnika nemaju `.claude/` i `.github/`; iznimka je `CLAUDE.md` u korijenu, koji pripada docs-agentu. `.claude/` nije ničije područje u `areas.json`, pa runovi koji rade na samim eval alatima dobivaju
   status „nepoznat agent" umjesto provjere područja.
 - Nije potvrđeno zove li se alat za pokretanje subagenta `Agent` ili `Task`; matcher pokriva oba.
 - `areas.json` sadrži i direktorije faza koje još ne postoje (`src/sql/`, `src/index/`, …).

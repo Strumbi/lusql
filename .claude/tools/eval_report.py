@@ -196,27 +196,230 @@ def u_podrucju(f, dopusteno):
     return False
 
 
-# Separatori moraju uključivati `\n` i `&`, inače `git status\nrm -rf x` izgleda kao
-# jedan segment i izuzeće bi se priznalo runu koji briše datoteke.
-_SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[;|&\n]")
-# Ljuskine naredbe bez učinka na stablo (`echo ANCESTOR_YES` kao marker rezultata je
-# čest u git provjerama i ne čini ih manje git provjerama).
-_BEZOPASNE_RE = re.compile(r"^(echo|true|false|:)(\s|$)")
-# Čisti filtri koji čitaju sa stdina. `_SEGMENT_SPLIT_RE` reže i po `|`, pa je
-# `git log -1 --pretty=%B | tail -n 1` davao segment `tail -n 1`, koji nije git i
-# obarao je izuzeće.
+# --- raščlanjivanje naredbi ------------------------------------------------------
+# Cijepanje naredbe po razmaku ne radi u ovom repou: putanja projekta sadrži razmake
+# („…/5. semestar/AI agenti i automatizacija/…"), pa se citirani argument razlomi na
+# fragmente. Zato svuda ide pravo raščlanjivanje (`shlex`), a tamo gdje ono ne uspije
+# (rezana naredba, nezatvoren navodnik) ne zaključuje se ništa.
+
+
+def _kraj_navodnika(s, i):
+    """Indeks zatvarajućeg navodnika za onaj na mjestu `i`, ili None."""
+    c, j = s[i], i + 1
+    while j < len(s):
+        if c == '"' and s[j] == "\\":
+            j += 2
+            continue
+        if s[j] == c:
+            return j
+        j += 1
+    return None
+
+
+def _kraj_subst(s, i):
+    """(indeks `)` koji zatvara `$(` na mjestu `i`, sadržaj) ili (None, None)."""
+    j, dubina = i + 2, 1
+    while j < len(s):
+        c = s[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c in "'\"":
+            k = _kraj_navodnika(s, j)
+            if k is None:
+                return None, None
+            j = k + 1
+            continue
+        if s.startswith("$(", j) or c == "(":
+            dubina += 1
+            j += 2 if c == "$" else 1
+            continue
+        if c == ")":
+            dubina -= 1
+            if dubina == 0:
+                return j, s[i + 2:j]
+        j += 1
+    return None, None
+
+
+def _tokeni(dio):
+    """(tokeni, potpuno) za jedan segment, kroz `shlex` (posix).
+
+    `potpuno` je False kad je raščlanjivanje stalo na nezatvorenom navodniku ili
+    escapeu — naredbe se u zapis spremaju rezane, pa se iz takvog repa ne zaključuje
+    ništa. Tokeni do te točke su ispravni i vraćaju se."""
+    lex = shlex.shlex(dio, posix=True)
+    lex.whitespace_split = True
+    lex.commenters = ""  # `#` je u naredbi znak, ne početak komentara
+    toks = []
+    try:
+        for tok in lex:
+            toks.append(tok)
+    except ValueError:
+        return toks, False
+    return toks, True
+
+
+def _segmenti(cmd):
+    """Segmenti naredbe (`;`, `|`, `&&`, `||`, novi red) uz poštovanje navodnika i
+    `$( … )`. Separatori MORAJU uključivati `\\n` i `&`, inače `git status\\nrm -rf x`
+    izgleda kao jedan segment. Za razliku od cijepanja regexom, ne reže unutar
+    `awk '{print|"x"}'` ni unutar `$(git log | tail -1)`. None znači da navodnik ili
+    `$(` nisu zatvoreni."""
+    out, buf, i, n = [], [], 0, len(cmd)
+    while i < n:
+        c = cmd[i]
+        if c == "\\":
+            buf.append(cmd[i:i + 2])
+            i += 2
+            continue
+        if c in "'\"":
+            j = _kraj_navodnika(cmd, i)
+            if j is None:
+                return None
+            buf.append(cmd[i:j + 1])
+            i = j + 1
+            continue
+        if cmd.startswith("$(", i):
+            j, _ = _kraj_subst(cmd, i)
+            if j is None:
+                return None
+            buf.append(cmd[i:j + 1])
+            i = j + 1
+            continue
+        if c == "&" and not cmd.startswith("&&", i):
+            # `2>&1`, `>&2` i `&>f` su preusmjeravanja, a ne separator: cijepanje po
+            # njima davalo je segmente `gh pr checks 30 2>` i `1`.
+            if (buf and buf[-1][-1:] in "><") or cmd.startswith("&>", i):
+                buf.append(c)
+                i += 1
+                continue
+        if c in ";|&\n":
+            out.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        buf.append(c)
+        i += 1
+    out.append("".join(buf))
+    return [s.strip() for s in out]
+
+
+def _izdvoji_subst(dio):
+    """(tekst bez `$( … )`, [sadržaji]) ili None ako supstitucija nije zatvorena.
+
+    Preskaču se SAMO jednostruki navodnici: unutar dvostrukih se `$( … )` izvršava
+    (`[ "$(git rev-parse HEAD)" = … ]`), pa se ondje mora naći i provjeriti."""
+    out, subs, i, n = [], [], 0, len(dio)
+    while i < n:
+        c = dio[i]
+        if c == "\\":
+            out.append(dio[i:i + 2])
+            i += 2
+            continue
+        if c == "'":
+            j = _kraj_navodnika(dio, i)
+            if j is None:
+                return None
+            out.append(dio[i:j + 1])
+            i = j + 1
+            continue
+        if dio.startswith("$(", i):
+            j, sadrzaj = _kraj_subst(dio, i)
+            if j is None:
+                return None
+            subs.append(sadrzaj)
+            out.append("SUPSTITUCIJA")
+            i = j + 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out), subs
+
+
+# --- zatečeni zapisi: fantomske mete pisanja -------------------------------------
+# Hook mete pisanja vadi regexima nad tekstom naredbe, pa su se dva kvara prelila u
+# zapise: necitirani dio putanje s razmacima davao je fragment (`semestar/AI`, run
+# aa0f1670), a `cp IZVOR… ODREDIŠTE` je kao metu bilježio i izvor (`cmake` iz
+# `cp -R CMakeLists.txt cmake include … $S/neg/`, run a1afb02a). Oba su popravljena u
+# hooku, ali ZATEČENI zapisi ih i dalje nose, a izvještaj ih čita iznova — isto kao kod
+# tokena preusmjeravanja (`REDIR_TOKEN_RE` gore). Zato druga brava, i ovdje.
 #
-# Na popisu su SAMO naredbe koje nemaju nijedan način zapisati u datoteku osim
-# preusmjeravanjem (koje hvata `_SEGMENT_PISE_RE`). Namjerno NISU na popisu:
-#   sed  — `-i`, `-ni`, `-Ei`, `-i.bak`, pa i `w datoteka` unutar skripte;
-#   awk  — `print > "f"`, `-i inplace`, `system(…)`;
-#   sort — `-o f`, `-ofile`, `-ro file`;
-#   uniq — drugi pozicijski argument JE izlazna datoteka (`uniq - out.txt`).
-# Pokušaj da se te četiri dopuste uz "pametniji" regex za zabranjene oblike je utrka
-# koja se gubi (spojene zastavice, dugi oblici, GNU/BSD razlike), a jedan propušten
-# oblik znači gate koji tiho propušta pisanje. Cijena izbacivanja je nikakva: lažni
-# padovi zbog kojih je popis uveden bili su `git -C`, `git grep` i `| tail -n 1`.
-_FILTAR_RE = re.compile(r"^(cat|head|tail|wc|cut|tr|grep)(\s|$)")
+# Odbacuje se samo meta za koju se iz SAMIH naredbi runa vidi da nije meta: spominje se
+# u njima, ali uz pravo raščlanjivanje nigdje nije argument na mjestu mete. Sve ostalo
+# ostaje: naredba se u zapis sprema rezana (MAX_CMD_LEN), pa meta koja se u naredbama
+# ne spominje ili se spominje u neraščlanjivom repu NIJE dokazano lažna.
+_PREUSMJ_RE = re.compile(r"^\d*(?:>>|>|<)&?")
+# Naredbe koje mogu zapisati sadržaj. Čitanje (`cd`, `git`, `grep`) ne doprinosi metama:
+# inače bi `cd "/…/5. semestar/AI …"` opravdao fragment koji iz njega i potječe.
+_PISUCE_NAREDBE = {"tee", "sed", "perl", "awk", "python", "python3", "ruby", "node", "php",
+                   "cp", "mv", "install", "rsync", "rm", "mkdir", "touch", "dd", "ln"}
+_ODREDISTE_ZADNJE = {"cp", "mv", "install", "rsync"}
+
+
+def _mete_i_rep(cmd):
+    """({tokeni koji u ovoj naredbi mogu biti meta pisanja}, neraščlanjivi rep)."""
+    segs = _segmenti(cmd)
+    if segs is None:  # nezatvoren navodnik: ne zna se ništa, sve je „rep"
+        return set(), cmd
+    mete, rep = set(), []
+    for dio in segs:
+        t, potpuno = _tokeni(dio)
+        if not potpuno:
+            rep.append(dio)
+        if not t:
+            continue
+        operandi = []
+        i = 0
+        while i < len(t):
+            a = t[i]
+            m = _PREUSMJ_RE.match(a)
+            if m:
+                ostatak = a[m.end():]
+                if ostatak:
+                    mete.add(ostatak)
+                elif i + 1 < len(t):
+                    mete.add(t[i + 1])
+                    i += 1
+                i += 1
+                continue
+            operandi.append(a)
+            i += 1
+        if len(operandi) < 2:
+            continue
+        ime = os.path.basename(operandi[0].lstrip("("))
+        arg = [a for a in operandi[1:] if not a.startswith("-")]
+        if ime not in _PISUCE_NAREDBE or not arg:
+            continue
+        if ime in _ODREDISTE_ZADNJE and not any(
+                a in ("-t", "--target-directory") or a.startswith("--target-directory=")
+                for a in operandi[1:]):
+            mete.add(arg[-1])
+        else:
+            mete.update(arg)
+    return mete, " ".join(rep)
+
+
+def fantomske_mete(putanje, cmds):
+    """Podskup `putanje` (relativnih) koje naredbe runa opovrgavaju kao mete pisanja."""
+    if not putanje or not cmds:
+        return set()
+    mete, rep = set(), []
+    for c in cmds:
+        m, r = _mete_i_rep(c)
+        mete |= m
+        if r:
+            rep.append(r)
+    tekst, rep = " ".join(cmds), " ".join(rep)
+    out = set()
+    for f in putanje:
+        if f not in tekst or f in rep:
+            continue  # rezana ili neraščlanjiva naredba — ništa se ne tvrdi
+        if not any(f in m for m in mete):
+            out.add(f)
+    return out
+
+
 # Segment koji piše u datoteku, bez obzira na naredbu ispred njega: preusmjeravanje
 # (`git log > out.txt`, `2> f`), `tee`, `sed -i`, `sort -o`, `awk -i inplace` i
 # `awk` sa `system(` (proizvoljna naredba). Provjerava se PRIJE svega ostalog.
@@ -230,7 +433,25 @@ _SEGMENT_PISE_RE = re.compile(
 _GIT_READ = {"status", "log", "diff", "show", "rev-parse", "ls-files", "grep", "cat-file",
              "check-ignore", "merge-base", "describe", "shortlog", "blame", "rev-list",
              "name-rev", "symbolic-ref", "ls-remote", "ls-tree", "var", "count-objects"}
-_GH_READ = {"view", "list", "checks", "diff", "status"}
+# `gh` se gleda po skupini i podnaredbi, a ne „ima li igdje riječ koja čita": provjera
+# PR-a i CI-ja je čekanje na tuđi posao (`gh run watch`, `gh run view`, `gh event listen`),
+# a to je čitanje kao i `gh pr checks`. Sve što mijenja stanje (`run rerun`, `run cancel`,
+# `pr merge`, `pr create`, `pr comment`) namjerno nije na popisu.
+_GH_READ_SUB = {
+    "run": {"view", "list", "watch"},
+    "pr": {"view", "list", "checks", "diff", "status"},
+    "issue": {"view", "list", "status"},
+    "repo": {"view"},
+    "workflow": {"view", "list"},
+    "release": {"view", "list"},
+    "event": {"listen"},
+    "auth": {"status"},
+    "search": {"prs", "issues", "repos", "commits", "code"},
+}
+# `gh api` je GET dok mu se ne zada metoda ili polje; tada je zahtjev koji mijenja stanje.
+# Provjera ide po PREFIKSU, jer se vrijednost smije zalijepiti uz zastavicu
+# (`-XPOST`, `-ftitle=x`), a nijedna čitajuća zastavica `gh api` ne počinje s `-X`/`-f`/`-F`.
+_GH_API_PISE = ("-X", "--method", "-f", "-F", "--field", "--raw-field", "--input")
 # `git branch` prolazi SAMO u oblicima koji čitaju. Deny-lista nije dovoljna:
 # `git branch foo` stvara granu, a nema nijednu zabranjenu zastavicu. Zato allowlist
 # zastavica i zabrana bilo kakvog pozicijskog argumenta.
@@ -244,6 +465,16 @@ _OUTPUT_RE = re.compile(r"(^|\s)--output(\s|=)")
 _GIT_GLOBAL_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 _GIT_GLOBAL_FLAG = {"--no-pager", "-p", "--paginate", "--bare", "--no-replace-objects",
                     "--literal-pathspecs", "--no-optional-locks"}
+# Oblici kojima i čitajuća git podnaredba pokrene proizvoljnu naredbu. Zatečeno stanje
+# (vrijedi i na HEAD-u, nije uvedeno ovim krugom), zatvoreno jer se ionako radila revizija:
+#   `git -c core.pager='touch f' log`, `git grep -Oless`, `git ls-remote --upload-pack=…`,
+#   `git --exec-path=/tmp/zlo status` (git odande pokreće vlastite pomoćne programe).
+_GIT_C_OPASNO_RE = re.compile(
+    r"^(?:core\.(?:pager|editor|sshCommand|hooksPath|fsmonitor|askPass|gitProxy)"
+    r"|pager\.|alias\.|diff\.|difftool|mergetool|sequence\.|filter\.|include\.|includeIf"
+    r"|uploadpack\.|receivepack\.|protocol\.|credential\.|ssh\.|url\.)", re.I)
+_GIT_EXEC_FLAG_RE = re.compile(
+    r"^(?:-O|--open-files-in-pager|--exec-path|--upload-pack|--receive-pack)")
 
 
 def _git_podnaredba(t):
@@ -255,8 +486,12 @@ def _git_podnaredba(t):
     while i < len(t):
         a = t[i]
         if a in _GIT_GLOBAL_ARG:
+            if a == "-c" and i + 1 < len(t) and _GIT_C_OPASNO_RE.match(t[i + 1]):
+                return None, []  # `-c core.pager=…` pokreće proizvoljnu naredbu
             i += 2
             continue
+        if a.startswith("-c") and len(a) > 2 and _GIT_C_OPASNO_RE.match(a[2:]):
+            return None, []
         if a in _GIT_GLOBAL_FLAG or any(a.startswith(p + "=") for p in _GIT_GLOBAL_ARG):
             i += 1
             continue
@@ -266,17 +501,25 @@ def _git_podnaredba(t):
     return None, []
 
 
-def _git_cita(dio):
-    """Je li segment git/gh naredba koja samo čita."""
-    try:
-        t = shlex.split(dio)
-    except ValueError:
-        return False  # neispravan navodnik — konzervativno, bez izuzeća
+def _gh_cita_t(t):
+    """Je li `gh` naredba (već razložena u tokene) samo čitanje."""
+    poz = [a for a in t[1:] if not a.startswith("-")]
+    if not poz:
+        return False
+    if poz[0] == "api":
+        return not any(a.startswith(_GH_API_PISE) for a in t[1:])
+    dopusteno = _GH_READ_SUB.get(poz[0])
+    return bool(dopusteno) and len(poz) > 1 and poz[1] in dopusteno
+
+
+def _git_cita_t(t):
+    """Je li git/gh naredba (već razložena u tokene) samo čitanje."""
     if not t:
         return False
-    # `git log > out.txt` je pisanje, ne provjera. `samo_git_provjera` to već odbija na
-    # razini segmenta; ovdje stoji da funkcija bude točna i kad se zove sama.
-    if _OUTPUT_RE.search(dio) or _SEGMENT_PISE_RE.search(dio):
+    # `git log --output=f` piše u datoteku bez preusmjeravanja.
+    if any(a == "--output" or a.startswith("--output=") for a in t):
+        return False
+    if any(_GIT_EXEC_FLAG_RE.match(a) for a in t[1:]):
         return False
     if t[0] == "git":
         pod, ost = _git_podnaredba(t)
@@ -288,17 +531,258 @@ def _git_cita(dio):
             return len([a for a in ost if not a.startswith("-")]) <= 1
         return pod in _GIT_READ
     if t[0] == "gh":
-        return any(a in _GH_READ for a in t[1:])
+        return _gh_cita_t(t)
     return False
 
 
-def samo_git_provjera(run):
-    """Je li run bio čista git provjera: nijedna napisana datoteka, a sve naredbe git/gh.
+def _git_cita(dio):
+    """Je li segment git/gh naredba koja samo čita (ulaz je tekst segmenta).
 
-    Takav zadatak (npr. 'provjeri ime grane koju je napravio commit-agent') traži
-    radni tok iz CLAUDE.md, a testovi u njemu nemaju smisla. Konzervativno: vraća
-    False ako nema nijedne naredbe ili ako je ijedna naredba ne-git — radije
-    propusti izuzeće nego da ga prizna ondje gdje ne pripada.
+    Tekstualni ulaz za provjeru jednog segmenta izvan `samo_git_provjera` (koja radi s
+    već razloženim tokenima) i za testove."""
+    t, potpuno = _tokeni(dio)
+    if not potpuno or not t:
+        return False  # neispravan navodnik — konzervativno, bez izuzeća
+    # `git log > out.txt` je pisanje, ne provjera. `samo_git_provjera` to već odbija na
+    # razini segmenta; ovdje stoji da funkcija bude točna i kad se zove sama.
+    if _OUTPUT_RE.search(dio) or _SEGMENT_PISE_RE.search(dio):
+        return False
+    return _git_cita_t([os.path.basename(t[0])] + t[1:])
+
+
+# Ključne riječi ljuske. Prve ne pokreću naredbu (`for i in 1 2 3`, `done`, `break`), a
+# druge su samo prefiks naredbi koja slijedi (`do gh run view …`).
+_KLJUCNE_PRAZNE = {"for", "esac", "done", "fi", "break", "continue", "in"}
+_KLJUCNE_PREFIKS = {"do", "then", "else", "elif", "if", "while", "until", "!", "time"}
+_DODJELA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# Preusmjeravanja bez učinka na stablo: u uređaj (`>/dev/null`, `&>/dev/null`) i
+# udvajanje deskriptora (`2>&1`, `>&2`). Bez njih je `gh run watch … >/dev/null 2>&1`
+# padao na `_SEGMENT_PISE_RE` (uzorak je goli `>`), pa su CI provjere ispadale „pisanje".
+# Udvajanje traži znamenku s jedne strane: goli `&> f` i `>& f` pišu u datoteku `f` i
+# moraju ostati vidljivi kao pisanje.
+_PREUSMJ_BEZOPASNO_RE = re.compile(r"(?:\d*|&)>>?\s*/dev/\w+|\d+[<>]&\d*|[<>]&\d+")
+# Naredbe bez učinka na stablo. `echo ANCESTOR_YES` kao marker rezultata je čest u git
+# provjerama, a `sleep`/`date`/`timeout` se pojave u čekanju na CI.
+_NEUTRALNE = {"echo", "printf", "true", "false", ":", "date", "sleep", "ls", "cd",
+              "pwd", "basename", "dirname", "which", "test", "[", "[["}
+# Filtri koji čitaju. `awk` je ovdje, iako nije u popisu dopuštenih u hooku: oblici
+# kojima awk piše (`print > "f"`, `-i inplace`, `system(`) obori `_SEGMENT_PISE_RE`,
+# a on se provjerava PRIJE ovoga. `sort`, `uniq` i `sed` nemaju takvu zaštitu
+# (`sort -o f`, `uniq - out.txt`), pa `sort` i `uniq` ostaju vani, a `sed` ima
+# vlastitu provjeru u `_sed_cita`.
+_FILTRI = {"cat", "head", "tail", "wc", "cut", "tr", "grep", "egrep", "fgrep", "awk"}
+
+
+# Naredbe koje argument tumače kao PROGRAM. Njima se navodnici ne prazne ni u jednom
+# obliku: `>`, `|` i `system(` unutar skripte su pisanje, bez obzira na vrstu navodnika.
+# Popis je širi od allowliste `_FILTRI`/`_NEUTRALNE` namjerno — da buduće proširenje
+# allowliste ne otvori istu rupu ispod ruke.
+_SKRIPTNE_NAREDBE = {"awk", "sed", "perl", "python", "python3", "ruby", "node", "php",
+                     "sh", "bash", "zsh", "env", "xargs", "find"}
+
+
+def _bez_dvostrukih(s):
+    """Tekst s ispražnjenim dvostrukim navodnicima.
+
+    `>` u poruci commita (`"… <noreply@anthropic.com>"`) ili u grep uzorku nije
+    preusmjeravanje. Primjenjuje se SAMO na naredbe izvan `_SKRIPTNE_NAREDBE`, jer
+    `awk "{print > \\"f\\"}"` piše u datoteku jednako kao i isti zapis u jednostrukim
+    navodnicima. Jednostruki navodnici se ne prazne nikad."""
+    out, i, n = [], 0, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            out.append(s[i:i + 2])
+            i += 2
+            continue
+        if c in "'\"":
+            j = _kraj_navodnika(s, i)
+            if j is None:
+                return s  # nezatvoreno — ne dira se, provjera ostaje stroža
+            out.append('""' if c == '"' else s[i:j + 1])
+            i = j + 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+# Dopušteni oblici sed skripte. WHITELIST, a ne deny-lista slova: sed piše kroz `w`,
+# `W` i zastavicu `s///w`, a GNU sed i IZVRŠAVA ljusku kroz `e` i `s///e` (`sed "1e touch f"`).
+# Nabrajanje opasnih naredbi je utrka koja se gubi — BSD i GNU se razlikuju, pa se na
+# macOS-u `e` ni ne vidi, a na CI-ju (Linux, GNU sed) radi. Zato prolaze samo oblici koji
+# ne mogu ni pisati ni izvršavati: adresa + `d`/`p`/`q`/`=` i supstitucija sa zastavicama
+# iz uskog popisa (bez `w` i `e`). Deny-lista slova `w`/`e` bila bi i preširoka
+# (`sed 's/e/x/'`, `sed '/test/d'`) i preuska (ne vidi `W`, `r`, `R`, `F`).
+_SED_ADRESA = r"(?:\d+|\$|/(?:\\.|[^/\\])*/)(?:,(?:\d+|\$|/(?:\\.|[^/\\])*/))?"
+_SED_FLAGS = {"-n", "--quiet", "--silent", "-E", "-r", "--regexp-extended",
+              "-s", "--separate", "-z", "--null-data", "-u", "--unbuffered", "--posix"}
+
+
+def _sed_naredba(g):
+    """Uzorak jedne sed naredbe; `g` je ime grupe za graničnik supstitucije (mora biti
+    jedinstveno jer se uzorak ugrađuje više puta)."""
+    sub = (rf"s(?P<{g}>[^\s\\\w])(?:\\.|(?!(?P={g}))[^\\])*(?P={g})"
+           rf"(?:\\.|(?!(?P={g}))[^\\])*(?P={g})[gpiImM0-9]*")
+    return rf"\s*(?:{_SED_ADRESA})?\s*(?:[dpqP=]|{sub})\s*"
+
+
+_SED_SKRIPTA_RE = re.compile(rf"^{_sed_naredba('d1')}(?:;{_sed_naredba('d2')})*$")
+
+
+def _sed_cita(t):
+    """`sed` koji ne može ni pisati ni izvršavati: samo zastavice iz `_SED_FLAGS`
+    (`-i`, `-f`, `--in-place` i sve nepoznato otpadaju) i skripta iz `_SED_SKRIPTA_RE`."""
+    skripte, ostalo, ceka = [], [], False
+    for a in t[1:]:
+        if ceka:
+            skripte.append(a)
+            ceka = False
+        elif a in ("-e", "--expression"):
+            ceka = True
+        elif a.startswith("--expression="):
+            skripte.append(a.split("=", 1)[1])
+        elif a.startswith("-") and a != "-":
+            if a not in _SED_FLAGS:
+                return False
+        else:
+            ostalo.append(a)
+    if ceka:
+        return False
+    if not skripte:
+        if not ostalo:
+            return False  # `sed` bez skripte
+        skripte = [ostalo[0]]  # bez `-e` skripta je prvi operand, ostalo su datoteke
+    return all(_SED_SKRIPTA_RE.match(s) for s in skripte)
+
+
+# `awk` izvršava ljusku kroz `system(`, `print | "naredba"` i `"naredba" | getline`, a
+# piše kroz `print >`. `_SEGMENT_PISE_RE` hvata `>` i `system(`, ali ne i cijev prema
+# proizvoljnoj naredbi (`awk '{print | "touch f"}'`), pa awk ima i vlastitu provjeru.
+_AWK_OPASNO_RE = re.compile(r"[|>`]|\bsystem\s*\(|\bclose\s*\(|\bENVIRON\b|\bgetline\b")
+_AWK_ARG_FLAGS = ("-F", "-v", "--field-separator", "--assign")
+
+
+def _awk_cita(t):
+    """`awk` koji ne može ni pisati ni izvršavati: poznate zastavice (`-f`, `-i` i sve
+    nepoznato otpadaju) i nijedan argument s cijevi, preusmjeravanjem ili `system(`."""
+    ceka = False
+    for a in t[1:]:
+        if _AWK_OPASNO_RE.search(a):
+            return False
+        if ceka:
+            ceka = False
+        elif a in _AWK_ARG_FLAGS:
+            ceka = True
+        elif a.startswith("-") and a != "-":
+            if not a.startswith(_AWK_ARG_FLAGS):
+                return False
+    return not ceka
+
+
+def _glava(tekst):
+    """(ime naredbe, tokeni) segmenta, nakon preskakanja ključnih riječi ljuske,
+    dodjela varijabli i `timeout N`. ("", []) znači segment bez naredbe, None da se
+    segment ne da raščlaniti."""
+    t, potpuno = _tokeni(tekst)
+    if not potpuno:
+        return None
+    i = 0
+    while i < len(t):
+        a = t[i]
+        if a == "case":
+            # `case x in x) touch f;; esac`: `_segmenti` reže po `;`, pa tijelo grane
+            # ostaje u ISTOM segmentu kao zaglavlje. Proglasiti ga praznim znači ne
+            # pogledati `touch f`, pa je `case` neraščlanjiv, a ne bezopasan.
+            return None
+        if a in _KLJUCNE_PRAZNE:
+            return "", []
+        if a in _KLJUCNE_PREFIKS or _DODJELA_RE.match(a):
+            i += 1
+            continue
+        if a == "timeout":
+            i += 1
+            while i < len(t) and t[i].startswith("-"):
+                i += 1
+            i += 1  # trajanje
+            continue
+        break
+    t = t[i:]
+    if not t:
+        return "", []
+    ime = os.path.basename(t[0])
+    return ime, [ime] + t[1:]
+
+
+def _segment_cita(dio):
+    """Skup imena naredbi segmenta ako segment SAMO čita, inače None.
+
+    Uključena su i imena iz supstitucija: `[ "$(git rev-parse HEAD)" = … ]` jest git
+    provjera, iako na vrhu segmenta stoji `[`. Prazan skup je segment bez naredbe
+    (`done`, `for i in 1 2 3`)."""
+    dio = dio.strip()
+    if not dio:
+        return set()
+    if "`" in dio:
+        return None  # stara supstitucija: sadržaj se ne provjerava, pa se ne priznaje
+    razb = _izdvoji_subst(dio)
+    if razb is None:
+        return None
+    tekst, subs = razb
+    imena = set()
+    for s in subs:
+        # Supstitucija je naredba kao i svaka druga: `s=$(gh run view …)` je čitanje,
+        # `git status $(touch f)` nije.
+        unutra = _naredba_cita(s)
+        if unutra is None:
+            return None
+        imena |= unutra
+    glava = _glava(tekst)
+    if glava is None:
+        return None
+    ime, t = glava
+    # Pražnjenje dvostrukih navodnika vrijedi SAMO za naredbe koje argument ne tumače kao
+    # program. `awk` i `sed` skriptu primaju i u dvostrukim navodnicima, pa bi im pražnjenje
+    # sakrilo `>`, `|` i `system(` unutar skripte (`awk "{print > \"f\"}"` je pisanje).
+    za_provjeru = tekst if ime in _SKRIPTNE_NAREDBE else _bez_dvostrukih(tekst)
+    if _SEGMENT_PISE_RE.search(_PREUSMJ_BEZOPASNO_RE.sub(" ", za_provjeru)):
+        return None
+    if not ime:
+        return imena
+    if ime in ("git", "gh"):
+        return imena | {ime} if _git_cita_t(t) else None
+    if ime == "sed":
+        return imena | {ime} if _sed_cita(t) else None
+    if ime == "awk":
+        return imena | {ime} if _awk_cita(t) else None
+    if ime in _FILTRI or ime in _NEUTRALNE:
+        return imena | {ime}
+    return None
+
+
+def _naredba_cita(cmd):
+    """Skup imena naredbi ako cijela naredba (svi segmenti) samo čita, inače None."""
+    segs = _segmenti(cmd)
+    if segs is None:
+        return None
+    imena = set()
+    for d in segs:
+        n = _segment_cita(d)
+        if n is None:
+            return None
+        imena |= n
+    return imena
+
+
+def samo_git_provjera(run):
+    """Je li run bio čista provjera gita/CI-ja: nijedna napisana datoteka, nijedna
+    naredba koja mijenja stanje, i barem jedna git/gh naredba.
+
+    Takav zadatak (npr. 'provjeri ime grane koju je napravio commit-agent' ili
+    'prati CI na PR-u') traži radni tok iz CLAUDE.md, a testovi u njemu nemaju smisla.
+    Konzervativno: vraća False ako nema nijedne naredbe, ako se ijedna ne da
+    raščlaniti ili ako ijedna nije na popisu čitanja — radije propusti izuzeće nego
+    da ga prizna ondje gdje ne pripada.
 
     Napomena o rezanju: `bash_cmds` čuva skraćene naredbe, pa skriveni rep teoretski
     može sadržavati ne-git naredbu. To nije rupa za ovaj gate, jer se do izuzeća
@@ -310,22 +794,16 @@ def samo_git_provjera(run):
     cmds = run.get("bash_cmds") or []
     if not cmds:
         return False
+    ima_git = False
     for cmd in cmds:
-        # Supstitucija naredbe može sakriti bilo što (`git status $(touch f)`), a
-        # dijeljenje po separatorima je ne vidi. Konzervativno: odbij izuzeće.
-        if "$(" in cmd or "`" in cmd:
+        imena = _naredba_cita(cmd)
+        if imena is None:
             return False
-        # Odbaci uvodni `cd ... &&` pa pogledaj svaki segment naredbe.
-        for dio in _SEGMENT_SPLIT_RE.split(cmd):
-            dio = dio.strip()
-            if not dio or dio.startswith("cd ") or dio == "cd":
-                continue
-            # Pisanje u datoteku obara izuzeće prije nego što se uopće gleda naredba.
-            if _SEGMENT_PISE_RE.search(dio):
-                return False
-            if not (_BEZOPASNE_RE.match(dio) or _FILTAR_RE.match(dio) or _git_cita(dio)):
-                return False
-    return True
+        if imena & {"git", "gh"}:
+            ima_git = True
+    # Bez ijedne git/gh naredbe ovo nije git provjera nego nešto drugo (npr. čitanje
+    # datoteka), pa izuzeće ne pripada.
+    return ima_git
 
 
 def gateovi(run, podrucja, project):
@@ -335,8 +813,11 @@ def gateovi(run, podrucja, project):
     # Gate gleda SAMO pisanje — areas.json izričito ne ograničava čitanje. Zapisi v1
     # nisu razdvajali Read od Write, pa im se područje ne ocjenjuje (bio bi lažni pad).
     stari = (run.get("schema") or 1) < 2
-    dat = rel_putanje(run.get("files_written"), project)
     cmds = run.get("bash_cmds") or []
+    # Mete koje su u zapis ušle iz raščlanjivanja naredbe, a same naredbe ih opovrgavaju,
+    # ne broje se nigdje — ni u području, ni u pisanju kroz shell.
+    fantomi = fantomske_mete(rel_putanje(run.get("files_shell_written"), project), cmds)
+    dat = [f for f in rel_putanje(run.get("files_written"), project) if f not in fantomi]
 
     dopusteno = podrucja.get(at)
     if dopusteno is None:
@@ -370,7 +851,7 @@ def gateovi(run, podrucja, project):
                       f"zapis v{run.get('schema') or 1}: pisanje kroz shell nije bilježeno"))
         else:
             shell = [f for f in rel_putanje(run.get("files_shell_written"), project)
-                     if SRC_FILE_RE.search(f)]
+                     if f not in fantomi and SRC_FILE_RE.search(f)]
             g.append(("pisanje alatima", not shell,
                       "piše izvorni kod kroz shell (clang-format hook se ne pokrene): "
                       + ", ".join(shell[:3]) if shell else "datoteke pisane alatima Write/Edit"))
@@ -380,7 +861,8 @@ def gateovi(run, podrucja, project):
             g.append(("docs: pisanje kroz shell", None,
                       f"zapis v{run.get('schema') or 1}: pisanje kroz shell nije bilježeno"))
         else:
-            shell = rel_putanje(run.get("files_shell_written"), project)
+            shell = [f for f in rel_putanje(run.get("files_shell_written"), project)
+                     if f not in fantomi]
             lose = [f for f in shell if f not in DOCS_SHELL_OK]
             lose += [c[:60] for c in cmds if DOCS_BAD_CMD_RE.search(c)]
             g.append(("docs: pisanje kroz shell", not lose,
