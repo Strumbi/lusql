@@ -2090,3 +2090,11 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
   - DOUBLE je napola podržan (nema decimalnih literala).
   - `ulimit_pool` ne dokazuje „podatke veće od memorije".
   - Kill-testovi koriste `raise(SIGKILL)` na determinističkim točkama, ne vanjski kill.
+
+## 2026-12-12 — Faza 13, izvan koraka plana: osvježen docs/POKRIVENOST.md nakon ocjene
+- Ovo **nije** korak plana (ne mijenja kućice u PLAN.md): popravak nakon ocjene eval-agenta, uz izričito odobrenje korisnika.
+- Razlog: dokument napisan u koraku 13.2 bio je zamrznut na commitu `38c7345`, a koraci 13.4 (`321eb2d`) i 13.5 (`5796a4f`) promijenili su stanje, pa je sam sebi proturječio.
+- Promjene: odjeljak "Što ide u korak 13.4" pretvoren u tablicu riješenih nesklada (stavka 8, ispravak u PLAN.md, ostaje otvorena); budući vrijeme o ARHITEKTURI §5 zamijenjeno prošlim; stavka 8.5 više nema napomenu (odluka je u `ARHITEKTURA.md` Dio A, A.3) i sada je ✅; zaglavlje osvježeno na `5796a4f`; uz 15.2 dodano da je golden nad demom snapshot koji ne dokazuje ispravnost.
+- Brojke u sažetku nepromijenjene: 173 tvrdnje, 165 ispunjenih, 8 djelomičnih, 0 neispunjenih (8.5 je i prije brojana kao ispunjena).
+- Testovi: nisu pokretani; promjena je samo u dokumentaciji.
+- Otvoreno: PLAN.md 11c još spominje `fork()` + `kill -9` (kod koristi `posix_spawn` i `raise(SIGKILL)`); mijenja ga orkestrator.

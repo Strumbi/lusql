@@ -4,7 +4,11 @@ Pregled ispunjenosti zahtjeva iz `docs/lusql-zahtjevi.md` (§1–§16), korak 13
 
 Pregled je nastao **čitanjem koda i testova, ne dokumentacije**, uz pokretanje postojećih binarki. Svaka tvrdnja zahtjeva
 rastavljena je na provjerljive stavke, a uz svaku je naveden dokaz (datoteka, test ili golden). Stanje: 2026-12-12,
-grana `faza-13-zavrsnica`, commit `38c7345`.
+grana `faza-13-zavrsnica`, commit `5796a4f`.
+
+Dokument je prvi put napisan u koraku 13.2 (na commitu `38c7345`), a osvježen je nakon ocjene, izvan koraka plana, jer su
+koraci 13.4 (`321eb2d`) i 13.5 (`5796a4f`) u međuvremenu promijenili stanje dokumentacije. **Odražava stanje na commitu
+`5796a4f`.**
 
 ## Legenda
 
@@ -173,7 +177,7 @@ Nijedna tvrdnja nije potpuno neispunjena, ali to ne znači da nema rupa: vidi "P
 | 8.2 | Hash O(1), bez raspona | ✅ | `hash_index.h`; `HashIndex.DoesNotSupportRange` |
 | 8.3 | BTREE (sortirana mapa) | ✅ | `btree_index.h` (`std::map` + `KeyLess` kroz `compare`); `BTreeRange.*`. Pravi B+-tree nije napravljen; zahtjev dopušta oboje |
 | 8.4 | Ključ → lista RID-ova, brisanje miče samo taj RID | ✅ | `value_key.h:insertRid/eraseRid`; `IndexCommon.*`, `IndexRidStability.UpdateOfOneRowAmongDuplicatesLeavesOthers` |
-| 8.5 | Dokumentirana odluka o NULL-u u indeksu | ✅ uz napomenu | NULL i NaN ne ulaze u indeks (`index.h`, `value_key.h`); `IS NULL` ide preko SeqScan. `StorageIndexContract.UpdateToNullAndFromNull`, `Ddl.CreateIndexOverNullsSkipsThem`. **Napomena:** odluka je zapisana samo u PLAN.md §0 i komentarima koda, ne u `docs/` |
+| 8.5 | Dokumentirana odluka o NULL-u u indeksu | ✅ | NULL i NaN ne ulaze u indeks (`index.h`, `value_key.h`); `IS NULL` ide preko SeqScan. `StorageIndexContract.UpdateToNullAndFromNull`, `Ddl.CreateIndexOverNullsSkipsThem`. Odluka je dokumentirana u `docs/ARHITEKTURA.md`, Dio A, odjeljak A.3 (od koraka 13.4), uz PLAN.md §0 i komentare koda |
 | 8.6 | CREATE INDEX nad postojećim podacima | ✅ | `IndexScanBackfill.IndexCreatedAfterInsertsReturnsSameRowsAsScan`, `StorageIndexContract.CreateOnPopulatedSkipsTombstones` |
 | 8.7 | DROP TABLE briše indekse | ✅ | `CatalogStorageIndex.DropTableRemovesIndexesInCatalogAndStorage` |
 | 8.8 | Svaki DML ažurira svaki indeks | ✅ | `StorageIndexContract.LookupEqualsScanAfterEveryMutation`, `IndexProperty.Seed*` |
@@ -275,7 +279,7 @@ Sve provjereno golden testom `errors_all_kinds.out` i testovima `EngineErrors.*`
 | # | Tvrdnja | Status | Dokaz |
 |---|---|---|---|
 | 15.1 | Unit testovi za svaki modul; Catalog i Storage prije parsera | ✅ | `catalog_test.cpp` i `in_memory_storage_test.cpp` dodani 2026-12-05, `parser.cpp` 2026-12-06; ti testovi ne uključuju parser |
-| 15.2 | Golden u standardnom test runu | ✅ | ctestovi `golden`, `golden_persistent`, a od 13.3 i `demo_golden_script`, `demo_golden_repl` |
+| 15.2 | Golden u standardnom test runu | ✅ | ctestovi `golden`, `golden_persistent`, a od 13.3 i `demo_golden_script`, `demo_golden_repl`. Golden test nad demom je **snapshot**: hvata nenamjernu promjenu izlaza, ali sam po sebi ne dokazuje ispravnost. Ispravnost izlaza provjerena je usporedbom s tablicom iz §14 zahtjeva, a dokazano je i da test može pasti |
 | 15.3 | NULL logika u filterima i joinovima | ✅ | `ExecutorFilter.*`, `JoinTest.NullKey*`, `ExecutorEval.*` |
 | 15.4 | Sinkronizacija indeksa nakon svake mutacije | ✅ | `StorageIndexContract.LookupEqualsScanAfterEveryMutation`, `IndexProperty.Seed1/42/1337`, `EngineBasic.IndexAndScanAgreeAfterEveryMutation` |
 | 15.5 | Stabilnost RID-ova | ✅ | `InMemoryStorageTest.RidStableAfterMiddleDelete`, `IndexRidStability.MiddleDeleteKeepsRidsAndIndexesAgreeWithScan`, `CrashTest.DeleteFromTheMiddleKeepsOtherRidsAndIsAllOrNothing` |
@@ -305,8 +309,8 @@ Osam djelomičnih tvrdnji, poredano po ozbiljnosti.
 1. **SELECT materijalizira cijeli rezultat (1.8, 9.16, 15.12).** Operatori rade red po red, ali `runSelect` sve retke
    skuplja u `SelectResult.rows`, pa rezultat upita mora stati u memoriju. Uz to su indeksi u RAM-u, a faza collect u
    DML-u je O(n). Zato zahtjev "radi s podacima većima od memorije" vrijedi za pohranu (stranice, buffer pool), ali ne
-   za cijeli upit. Odluka korisnika: ostaje kao svjesno ograničenje, bez promjene javnog API-ja; bit će upisano i u
-   `docs/ARHITEKTURA.md` §5 u koraku 13.4.
+   za cijeli upit. Odluka korisnika: ostaje kao svjesno ograničenje, bez promjene javnog API-ja; upisano je u
+   `docs/ARHITEKTURA.md`, Dio B, odjeljak 5 „Poznata ograničenja" (korak 13.4).
 2. **Web UI nikad nije pokrenut u pregledniku (11.2, 11.3, 11.4).** Server je testiran (`UiRouter.*`, `ui_serve`, serijalizacija),
    ali JavaScript u `index.html` nije izvršen ni u jednom pregledniku; testovi klijenta su statičke provjere teksta.
 3. **InMemory DELETE nema kompenzaciju u apply fazi (4.10).** Ako DELETE nad `InMemoryStorage` pukne usred primjene,
@@ -321,24 +325,23 @@ Osam djelomičnih tvrdnji, poredano po ozbiljnosti.
 
 Redni brojevi 1–5 pokrivaju svih osam djelomičnih tvrdnji (1.8, 9.16 i 15.12 pod 1 i 5; 11.2–11.4 pod 2; 4.10 pod 3; 2.4 pod 4).
 
-## Što ide u korak 13.4
+## Usklađivanje dokumentacije s kodom (korak 13.4)
 
-Mjesta gdje se dokumentacija ne slaže s kodom. Ovdje se samo popisuju, ispravlja se u 13.4.
+U koraku 13.2 popisana su mjesta gdje se dokumentacija nije slagala s kodom. Korak 13.4 (`321eb2d`) ih je ispravio:
 
-1. `docs/ARHITEKTURA.md:46` tvrdi da se datoteka `lock` zasad ne koristi, a koristi se (flock u
-   `persistent_storage.cpp:open`, test `PersistentOpenTest.LockFileIsCreatedAndNeverRemoved`).
-2. `docs/ARHITEKTURA.md:258-262` (§4.7) tvrdi da Engine ima samo `inMemory()` i da je povezivanje tek korak 11c.5;
-   zastarjelo, postoji `Engine::persistent`.
-3. `README.md:65-84, 98, 129` ima zastarjele oznake "Planirano, faza 10/11/12/13", "Placeholder", "Zasad samo version.cpp".
-4. `docs/ARHITEKTURA.md` opisuje samo trajnu pohranu; PLAN traži i opis slojeva pipelinea.
-5. Odluka "NULL ne ulazi u indeks" zapisana je samo u PLAN.md §0 i komentarima koda, ne u `docs/` (§8 traži dokumentiranu odluku).
-6. `include/lusql/result.h` kaže "streaming je pitanje za fazu 11/13"; pitanje je riješeno odlukom korisnika
-   (ostaje ograničenje), pa tu formulaciju treba osvježiti (kod, ne dokumentacija).
-7. Materijalizacija SELECT-a upisuje se u `docs/ARHITEKTURA.md` §5 (vidi "Poznata ograničenja", točka 1).
-8. PLAN.md 11c spominje "`fork()` + `kill -9`", a kod koristi `posix_spawn` i `raise(SIGKILL)`. Sitno.
+| # | Nesklad | Stanje |
+|---|---|---|
+| 1 | `ARHITEKTURA.md` tvrdila da se datoteka `lock` ne koristi | ispravljeno: opisan `flock` u `persistent_storage.cpp:open` |
+| 2 | `ARHITEKTURA.md` §4.7 tvrdila da Engine ima samo `inMemory()` | ispravljeno: opisan i `Engine::persistent` |
+| 3 | `README.md` s oznakama "Planirano, faza", "Placeholder", "Zasad samo version.cpp" | ispravljeno: README prepisan, oznake uklonjene |
+| 4 | `ARHITEKTURA.md` opisivala samo trajnu pohranu | ispravljeno: novi Dio A opisuje slojeve pipelinea i invarijante |
+| 5 | Odluka "NULL ne ulazi u indeks" samo u PLAN.md i kodu | ispravljeno: `ARHITEKTURA.md`, Dio A, A.3 (vidi 8.5) |
+| 6 | `result.h` upućivao na "fazu 11/13" | ispravljeno: komentar kaže da je ograničenje svjesno prihvaćeno |
+| 7 | Materijalizacija SELECT-a nije bila u dokumentaciji | ispravljeno: `ARHITEKTURA.md`, Dio B, odjeljak 5 |
+| 8 | PLAN.md 11c spominje `fork()` + `kill -9`, kod koristi `posix_spawn` i `raise(SIGKILL)` | **otvoreno, sitno:** PLAN.md ne mijenja docs-agent; `ARHITEKTURA.md` je ispravljena |
 
-Izvan područja docs-agenta: `tests/unit/persistent_storage_test.cpp:1266-1272` ima komentar da je test isključen zbog
-buga, a `RollbackOfCreateTableThenDropTableLeavesNoTable` je aktivan. Ispravlja test-agent.
+Komentar u `tests/unit/persistent_storage_test.cpp` koji je tvrdio da je test isključen zbog buga ispravljen je u
+koraku 13.4; `RollbackOfCreateTableThenDropTableLeavesNoTable` je aktivan.
 
 Ispravljeno u koraku 13.2: tvrdnja u `LOG.md` (zaključci faza 11 i 12) da `ulimit_pool` nije izvršen ni na jednoj
 stvarnoj konfiguraciji bila je netočna; vidi 15.12.
