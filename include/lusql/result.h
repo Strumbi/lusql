@@ -5,8 +5,15 @@
 // Result je std::variant, pa std::visit s overloaded lambdama (ili switch po index()) ne prevede
 // ako alternativa nije pokrivena.
 // - RowSet:   SELECT. Stupci redoslijedom iz upita, s imenom i tipom; retci redoslijedom executora.
-//             Imena se mogu ponavljati (SELECT name, name). Rezultat je potpuno materijaliziran
-//             (poznato ograničenje; kursor/streaming je pitanje za fazu 11/13).
+//             Imena se mogu ponavljati (SELECT name, name).
+//             Rezultat je potpuno materijaliziran: Volcano operatori rade red po red, ali
+//             src/executor/select.cpp:runSelect skupi cijeli izlaz u RowSet prije nego išta
+//             izađe iz enginea. Posljedica: SELECT čiji je rezultat veći od dostupne memorije
+//             sruši proces, pa "rad s podacima većima od memorije" vrijedi za skeniranje
+//             stranica, ne za veličinu rezultata. To je svjesno prihvaćeno, trajno ograničenje,
+//             a ne otvoreno pitanje: streaming traži kursor u Result, dakle promjenu javnog
+//             API-ja (i CLI-ja, UI-ja i testova), što izlazi iz opsega projekta.
+//             Vidi docs/ARHITEKTURA.md §5.
 // - Affected: INSERT / UPDATE / DELETE; točan broj promijenjenih redaka (0 bez podudaranja).
 // - Ok:       DDL (uključujući DROP TABLE IF EXISTS nad nepostojećom tablicom).
 // - Error:    bilo koja greška; message je LusqlError::what() BEZ prefiksa "error: " (dodaje ga

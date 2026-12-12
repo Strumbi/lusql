@@ -1,11 +1,12 @@
 // Crash testovi trajne pohrane (§15, korak 11c.2, DIO 2): stvarni pad procesa.
 //
-// Obrazac: dijete nakon fork() otvara PersistentStorage, postavlja LUSQL_CRASH_AT i izvršava
-// naredbu, pa pogine od SIGKILL-a (raise u fault::crashPoint) ili završi s _exit(). Roditelj ne
-// drži otvorenu bazu dok dijete radi, provjerava waitpid status, pa otvara NOVI storage nad istim
-// direktorijem: recoverFromJournal() -> attachTable() -> createIndex(), i uspoređuje stanje s
-// referencom. Referenca "prije" i "poslije" dobiva se istom naredbom u drugom direktoriju bez
-// pada, pa očekivano stanje nije napisano ručno, nego izvedeno iz deterministične iste naredbe.
+// Obrazac: dijete (novi proces preko posix_spawn, ne fork) otvara PersistentStorage, postavlja
+// LUSQL_CRASH_AT i izvršava naredbu, pa pogine od SIGKILL-a (raise u fault::crashPoint) ili završi
+// s _exit(). Roditelj ne drži otvorenu bazu dok dijete radi, provjerava waitpid status, pa otvara
+// NOVI storage nad istim direktorijem: recoverFromJournal() -> attachTable() -> createIndex(), i
+// uspoređuje stanje s referencom. Referenca "prije" i "poslije" dobiva se istom naredbom u drugom
+// direktoriju bez pada, pa očekivano stanje nije napisano ručno, nego izvedeno iz deterministične
+// iste naredbe.
 //
 // Stanje se čita isključivo s diska (SIGKILL ne radi flush stdio-a).
 #include "storage/persistent_storage.h"
@@ -419,7 +420,8 @@ int runDdlJob(const fs::path& dir, std::size_t cap, const std::string& scenario,
     return 0;
 }
 
-// Tijelo djeteta, izvršava se u NOVOM procesu (fork + execve, vidi CrashTest::runJob).
+// Tijelo djeteta, izvršava se u NOVOM procesu (posix_spawn istog test binarija, vidi
+// CrashTest::runJob; ranije fork + execve, zamijenjeno zbog ASan atfork pada na macOS-u).
 //   op|<dir>|<cap>|<spec>   otvori bazu i izvrši naredbu scenarija u jednoj naredbi
 //   ddl|<dir>|<cap>|<ime>|<točka>  Engine: seed pa DDL naredba s padom na točki
 //   recover|<dir>|<cap>|-   samo recoverFromJournal()
