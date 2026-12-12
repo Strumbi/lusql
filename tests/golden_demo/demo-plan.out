@@ -1,0 +1,63 @@
+lusql 0.1.0 - SQL engine
+Type .help for help, .exit to quit. Statements end with ';'.
+OK
+OK
+OK
+4 rows affected
+3 rows affected
+4 rows affected
+cities
+orders
+users
+TABLE users
+  id INTEGER
+  name TEXT
+  age INTEGER
+  city_id INTEGER
+SeqScan(users) + Filter
+SeqScan(users) + Filter
+  id | name | age | city_id
+-----+------+-----+--------
+   1 | Ada  |  30 |      10
+   3 | Cy   |  40 |      20
+1000 | Zoe  |  30 |    NULL
+(3 rows)
+OK
+IndexScan(users, idx_users_id, id = 1000)
+SeqScan(users) + Filter
+  id | name | age | city_id
+-----+------+-----+--------
+1000 | Zoe  |  30 |    NULL
+(1 row)
+OK
+IndexScan(users, idx_users_age, age >= 30)
+  id | name | age | city_id
+-----+------+-----+--------
+   1 | Ada  |  30 |      10
+   3 | Cy   |  40 |      20
+1000 | Zoe  |  30 |    NULL
+(3 rows)
+TABLE users
+  id INTEGER
+  name TEXT
+  age INTEGER
+  city_id INTEGER
+INDEX idx_users_id HASH ON users (id)
+INDEX idx_users_age BTREE ON users (age)
+Project([u.name, c.name, o.total])
+└─ NestedLoopJoin(on: u.city_id = c.id)
+   ├─ NestedLoopJoin(on: o.user_id = u.id)
+   │  ├─ SeqScan(orders)
+   │  └─ IndexScan(users, idx_users_id, id = o.user_id)
+   └─ SeqScan(cities)
+Project([u.name])
+└─ NestedLoopJoin(on: u.id = v.id)
+   ├─ SeqScan(users)
+   └─ IndexScan(users, idx_users_id, id = u.id)
+u.name | c.name | o.total
+-------+--------+--------
+Ada    | Zagreb |      50
+Ada    | Zagreb |      20
+Cy     | Split  |      99
+(3 rows)
+stats: in-memory storage (no buffer pool)

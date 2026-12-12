@@ -123,6 +123,18 @@ add_custom_target(golden-update
   COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR} --update-golden
   DEPENDS lusql USES_TERMINAL)
 
+# Golden nad demo skriptama (13.3): demo/demo.sql (script mode) i demo/demo-plan.txt (REPL preko stdina).
+# Ocekivani izlazi su u tests/golden_demo/; skripte se ne kopiraju. Regeneracija: target demo-golden-update.
+set(LUSQL_DEMO_GOLDEN ${CMAKE_CURRENT_SOURCE_DIR}/demo_golden.sh)
+add_test(NAME demo_golden_script
+  COMMAND bash ${LUSQL_DEMO_GOLDEN} $<TARGET_FILE:lusql> ${PROJECT_SOURCE_DIR} script)
+add_test(NAME demo_golden_repl
+  COMMAND bash ${LUSQL_DEMO_GOLDEN} $<TARGET_FILE:lusql> ${PROJECT_SOURCE_DIR} repl)
+add_custom_target(demo-golden-update
+  COMMAND bash ${LUSQL_DEMO_GOLDEN} $<TARGET_FILE:lusql> ${PROJECT_SOURCE_DIR} script --update-golden
+  COMMAND bash ${LUSQL_DEMO_GOLDEN} $<TARGET_FILE:lusql> ${PROJECT_SOURCE_DIR} repl --update-golden
+  DEPENDS lusql USES_TERMINAL)
+
 # Korak 3.5: catalog smije ovisiti samo o common/ (type, error, ident).
 add_test(NAME catalog_deps
   COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/catalog
