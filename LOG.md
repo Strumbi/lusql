@@ -2057,3 +2057,36 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
   - U README-u je izričito navedeno što **nije** provjereno: web konzola je pokrenuta i ugašena, ali ne i otvorena u pregledniku; prompt `lusql> ` iz primjera potvrđen je u izvornom kodu (`repl.cpp`), ne izvršavanjem u terminalu (ispis naredbi izvršen je kroz stdin).
 - **Testovi:** nisu dodani; korak je dokumentacijski. `ctest --test-dir build/docs-agent`: 100% prošlo od 2080 (uz preskočene `ulimit_pool` i dio parametriziranih `IdxScan` testova). Naredbe iz README-a stvarno izvršene u `build/docs-agent`: `lusql demo/demo.sql` (izlaz 0), `lusql < demo/demo-plan.txt` (0), `lusql --db <dir>` s ponovnim otvaranjem (podaci preživjeli; direktorij sadrži `1.tbl`, `catalog.bin`, `lock`), `--db ... --pool 16`, druga instanca na istom direktoriju (`error: internal error: storage: database ... is locked by another process`, izlaz 1), `--pool 4` (izlaz 2), `--serve 0` (ispisao URL, izlaz 0 na SIGINT), `lusql_bench` u Releaseu (`build/docs-agent/release`) i u Debugu (ispisuje upozorenje da brojke nisu mjerodavne).
 - **Otvoreno / sljedeće:** u prvom nacrtu ARHITEKTURA §5 tvrdio je da je materijalizacija SELECT-a „izmjerena" (preuzeto iz teksta naloga); to je bilo netočno, jer je ograničenje utvrđeno čitanjem koda, ne mjerenjem. Formulacija je ispravljena u „utvrđeno pregledom koda i svjesno prihvaćeno". Zastarjeli komentari u `include/lusql/result.h` i `tests/unit/persistent_storage_test.cpp` nisu u području docs-agenta.
+
+## 2026-12-12 — Faza 13, korak 13.5: završni prolaz (ASan/UBSan bez upozorenja, svi testovi nad oba storagea)
+- **Što je napravljeno:** završna provjera cijelog projekta, bez promjene koda. **Metoda:** build je napravljen **iz nule** (`rm -rf build/final`, pa nova konfiguracija), da zatečeni CMake cache ne bi skrivao problem.
+- **Debug + sanitizeri (`build/final`):**
+  - Cache: `CMAKE_BUILD_TYPE=Debug`, `LUSQL_SANITIZE=ON`. Stvarni flagovi `lusql_core`: `-g -std=c++20 -arch arm64 -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror`.
+  - 132 prevođenja, 9 ciljeva (`lusql_core`, `lusql_cli`, `lusql_ui`, `lusql`, `lusql_bench`, `gtest`, `gtest_main`, `lusql_tests`, `lusql_public_api_check`). Build kod 0.
+  - **Naš kod: 0 upozorenja.** U logu je točno jedno upozorenje i dolazi iz **treće strane**: `googletest/include/gtest/gtest-printers.h:524`, `-Wcharacter-conversion` (char8_t → char32_t). Ne obara `-Werror` jer GoogleTest ne linka `lusql::warnings`. Isto se pojavljuje i u Releaseu.
+  - Suite: `100% tests passed out of 2080`, 194.50 s, 0 palih.
+  - **Nijedna sanitizerska prijava:** 0 pojavljivanja `runtime error`, `AddressSanitizer` i `LeakSanitizer` u cijelom izlazu.
+- **Što točno znači brojka 2080** (raniji unosi oko toga nisu bili dosljedni): ukupno je **2082** registrirana testa. Zaglavlje `out of 2080` isključuje **2 disabled** testa (`AtomicChild.Job`, `CrashChild.Job` — GoogleTest `DISABLED_` pomoćni testovi koje pokreću drugi testovi). Od tih 2080, **9 je preskočeno** i ctest ih broji među prošlima, pa je stvarno izvršenih i prošlih **2071**. Preskočeni su 8 iz obitelji `Kinds/IdxScan.*` (7 `/Hash` i `RangeOnHashThrowsInternalOnOpenNotOnConstruction/BTree`) i `ulimit_pool`.
+- **Dokaz „nad oba storagea"** (srž koraka): 12 parametriziranih obitelji vrti se nad `Memory` i `Persistent`, i to **uravnoteženo, 197 naspram 197**: Atomicity 12, Compensation 6, Dml 15, EngineBasic 15, EngineResult 5, IndexEquivalence 8, IndexProperty 3, JoinTest 32, PipelineE2e 5, SelectFixture 26, StorageContract 51, StorageIndexContract 19. Uz njih `Kinds/JoinIndexIntegration` ima 6 i 6 (drukčija imena, pa nije u tablici).
+  - `golden` (#2055) i `golden_persistent` (#2056) oba prolaze.
+  - `ctest -R Memory` daje 256/256, `ctest -R Persistent` daje 302/302. **Razlika od 46 nije neuravnoteženost**, nego testovi specifični za trajnost: `PersistentStorageTest` 57, `PersistentOpenTest` 17, `EnginePersistentOpen` 14, `Capacities/PersistentStoragePoolTest` 9, `CrashEngine` 1.
+- **Release build** (`build/final-release`, `LUSQL_SANITIZE=OFF`): build kod 0, isto jedino gtest upozorenje. Suite `100% tests passed out of 2080`, 19.01 s, isti popis preskočenih i disabled.
+  - **`ulimit_pool` je i u Releaseu preskočen na ovom stroju**, zbog **platforme**, ne zbog sanitizera: skripta ispisuje `SKIP ulimit_pool: platforma je 'Darwin'; RLIMIT_AS (ulimit -v) se provodi samo na Linuxu`. U koraku 13.2 utvrđeno je da u CI-ju na Linuxu prolazi (run 48894683868).
+  - `lusql_bench` u Releaseu, checksum 4111632: 10k `id = K` (HASH) 212.5×, 10k `BETWEEN 40 AND 41` (BTREE) 38.5×, 10k široki raspon 1.9×, 100k `id = K` 1265.1×, 100k uski raspon 35.6×, 100k široki raspon 1.7×.
+- **Demo nad svježim ASan buildom:** `lusql demo/demo.sql` i `lusql < demo/demo-plan.txt` oba izlazni kod 0; `demo_golden_script` i `demo_golden_repl` prolaze.
+- **Čistoća:** `git status --short` prazan; `build/final` i `build/final-release` su gitignorirani; izvan `build/` nema zaostalih `*.tbl`, `catalog.bin`, `lock`, `*.journal` ni `*.tmp`.
+- **Testovi:** nisu dodani ni mijenjani; korak je provjera.
+- **Nepokriveno:** `ulimit_pool` se na macOS-u ne izvršava, pa provjera limita poola kroz `RLIMIT_AS` na ovoj platformi nije napravljena. Pokrivaju je Linux CI i testovi `Capacities/PersistentStoragePoolTest` (prošli).
+- **Otvoreno / sljedeće:** zaključak faze ispod. PLAN.md nije dirnut, kućicu označava orkestrator.
+
+### Zaključak faze 13 — Završnica (benchmark, demo, pokrivenost, dokumentacija, završni prolaz)
+- **Opseg:** 5 koraka, 5 commitova: `82a049fc` (13.1 benchmark), `38c73451` (13.3 demo), `5da6d585` (13.2 pokrivenost), `321eb2d2` (13.4 dokumentacija) i commit za 13.5 koji slijedi. Koraci 13.1 i 13.3 rađeni su paralelno, pa je 13.3 commitan prije 13.2. Suite je kroz fazu narastao **2075 → 2080** (+5: tri benchmark ctesta i dva demo golden testa).
+- **Rezultat:** `lusql_bench` mjeri ubrzanje indeksa (donja granica, jer mjeri cijeli `execute()`); `demo/demo.sql` i `demo/demo-plan.txt` pokazuju sve funkcionalnosti i branjeni su golden testovima; `docs/POKRIVENOST.md` razlaže zahtjeve na 173 tvrdnje (165 ispunjenih, 8 djelomičnih, 0 neispunjenih) uz dokaz u kodu za svaku; dokumentacija nema poznatih netočnosti.
+- **Što je faza otkrila i ispravila:** tri komentara u demu koji su tvrdili rezultat različit od stvarnog izlaza (povod za golden test nad demom); netočna tvrdnja da `ulimit_pool` nije izvršen ni na jednoj konfiguraciji; netočno objašnjenje razlike 2080 naspram 2078; zastarjeli komentari u `result.h`, `crash_test.cpp` i `persistent_storage_test.cpp`; zastarjele tvrdnje u README-u i ARHITEKTURI.
+- **Otvoreno nakon faze 13** (osam djelomičnih tvrdnji iz `docs/POKRIVENOST.md`):
+  - Materijalizacija rezultata `SELECT`-a (svjesno prihvaćeno).
+  - **Web sučelje nikad nije pokrenuto u pregledniku — ručnu provjeru mora napraviti korisnik** (`./build/lusql --serve`, pa otvoriti ispisanu adresu).
+  - InMemory DELETE nema kompenzaciju u apply fazi i za to nema testa.
+  - DOUBLE je napola podržan (nema decimalnih literala).
+  - `ulimit_pool` ne dokazuje „podatke veće od memorije".
+  - Kill-testovi koriste `raise(SIGKILL)` na determinističkim točkama, ne vanjski kill.

@@ -301,7 +301,7 @@ lusql/
 - [x] 2. Pregled pokrivenosti zahtjeva — proći tablicu sljedivosti ispod i označiti svaku stavku.
 - [x] 3. `demo/demo.sql`: DDL, DML, svi oblici SELECT-a, JOIN s 3 tablice, NULL logika, indeksi + `.plan`, greške svake vrste.
 - [x] 4. Dovršiti `docs/GRAMATIKA.md`, `docs/JEZIK.md`, `docs/ARHITEKTURA.md`, `README.md` (build, pokretanje, primjeri).
-- [ ] 5. Završni prolaz: ASan/UBSan build bez upozorenja, svi testovi zeleni nad oba storagea.
+- [x] 5. Završni prolaz: ASan/UBSan build bez upozorenja, svi testovi zeleni nad oba storagea.
 
 ---
 
