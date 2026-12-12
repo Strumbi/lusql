@@ -1,0 +1,237 @@
+OK
+OK
+OK
+4 rows affected
+3 rows affected
+4 rows affected
+1 row affected
+  id | name |  age | city_id
+-----+------+------+--------
+   1 | Ada  |   30 |      10
+   2 | Ben  | NULL |      10
+   3 | Cy   |   40 |      20
+1000 | Zoe  |   30 |    NULL
+   4 | Di   | NULL |    NULL
+(5 rows)
+  id | name |  age | city_id
+-----+------+------+--------
+   1 | Ada  |   30 |      10
+   2 | Ben  | NULL |      10
+   3 | Cy   |   40 |      20
+1000 | Zoe  |   30 |    NULL
+   4 | Di   | NULL |    NULL
+(5 rows)
+name | age
+-----+----
+Cy   |  40
+(1 row)
+name
+----
+Ada
+Zoe
+(2 rows)
+id | name | age | city_id
+---+------+-----+--------
+(0 rows)
+name
+----
+Zoe
+(1 row)
+name
+----
+Ada
+Cy
+(2 rows)
+name
+----
+Cy
+(1 row)
+name
+----
+Ada
+Zoe
+(2 rows)
+name
+----
+Cy
+(1 row)
+u.name
+------
+Cy
+(1 row)
+x.name
+------
+Ben
+(1 row)
+name
+----
+Ada
+Cy
+(2 rows)
+name
+----
+(0 rows)
+name
+----
+Cy
+(1 row)
+name
+----
+Ben
+Di
+(2 rows)
+name
+----
+Ada
+Cy
+Zoe
+(3 rows)
+name
+----
+Ada
+Cy
+Zoe
+(3 rows)
+name
+----
+Ada
+Ben
+Zoe
+(3 rows)
+u.name | c.name
+-------+-------
+Ada    | Zagreb
+Ben    | Zagreb
+Cy     | Split
+(3 rows)
+u.name | c.name | o.total
+-------+--------+--------
+Ada    | Zagreb |      50
+Ada    | Zagreb |      20
+Cy     | Split  |      99
+(3 rows)
+u.name | c.name | o.total
+-------+--------+--------
+Ada    | Zagreb |      50
+Cy     | Split  |      99
+(2 rows)
+1 row affected
+name | age
+-----+----
+Di   |  31
+(1 row)
+0 rows affected
+1 row affected
+id | name | age | city_id
+---+------+-----+--------
+ 4 | Dina |  31 |      30
+(1 row)
+1 row affected
+0 rows affected
+1 row affected
+  id | name
+-----+-----
+   1 | Ada
+   3 | Cy
+1000 | Zoe
+(3 rows)
+1 row affected
+OK
+id | name   | country
+---+--------+--------
+10 | Zagreb | NULL
+20 | Split  | NULL
+30 | Rijeka | NULL
+(3 rows)
+1 row affected
+name   | country
+-------+--------
+Split  | NULL
+Rijeka | NULL
+(2 rows)
+name   | country
+-------+--------
+Zagreb | HR
+(1 row)
+  id | name | age | city_id
+-----+------+-----+--------
+1000 | Zoe  |  30 |    NULL
+(1 row)
+OK
+OK
+  id | name | age | city_id
+-----+------+-----+--------
+1000 | Zoe  |  30 |    NULL
+(1 row)
+  id | name | age | city_id
+-----+------+-----+--------
+   1 | Ada  |  30 |      10
+   3 | Cy   |  40 |      20
+1000 | Zoe  |  30 |    NULL
+(3 rows)
+1 row affected
+1 row affected
+name | age
+-----+----
+Ada  |  31
+Zoe  |  30
+(2 rows)
+name
+----
+(0 rows)
+1 row affected
+error: unsupported at line 248, column 21: ORDER BY
+error: unsupported at line 251, column 21: LIMIT
+error: unsupported at line 254, column 8: DISTINCT
+error: unsupported at line 257, column 23: GROUP BY
+error: unsupported at line 260, column 30: IN
+error: unsupported at line 263, column 32: LIKE
+error: unsupported at line 267, column 8: aggregate functions
+error: unsupported at line 270, column 31: arithmetic
+error: unsupported at line 273, column 31: operator != (use <>)
+error: unsupported at line 276, column 23: outer join
+error: parse error at line 286, column 1: unexpected identifier 'SELET'
+error: no such table: ghosts
+error: no such column: nope
+error: no such column: u.foo
+error: ambiguous column: name
+error: duplicate table alias: u
+error: table already exists: users
+error: duplicate column: a
+error: unknown type: FOO
+error: index already exists: idx_users_id
+error: type mismatch: INTEGER > TEXT
+error: type mismatch: cannot assign TEXT to INTEGER column age
+name | age
+-----+----
+Ada  |  31
+(1 row)
+error: wrong number of values: expected 4, got 2
+error: type mismatch: cannot assign TEXT to INTEGER column id
+error: unsupported at line 330, column 29: PRIMARY KEY
+  id | name |  age | city_id
+-----+------+------+--------
+   1 | Ada  |   31 |      10
+1000 | Zoe  |   30 |    NULL
+   2 | Ben  | NULL |      10
+   3 | Cy   |   40 |      20
+(4 rows)
+OK
+error: no such table: orders
+error: no such table: orders
+OK
+OK
+a | b
+--+--
+(0 rows)
+2 rows affected
+a
+-
+1
+2
+(2 rows)
+a
+-
+(0 rows)
+OK
+error: parse error at line 370, column 34: unterminated string literal

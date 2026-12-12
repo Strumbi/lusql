@@ -1,0 +1,98 @@
+-- =====================================================================
+-- lusql — REPL demo za .plan i meta-naredbe (nadopuna demo/demo.sql).
+--
+-- Pokretanje (iz korijena repoa):   ./build/lusql < demo/demo-plan.txt
+--
+-- Zašto zasebna datoteka: meta-naredbe (.plan, .tables, .schema, .stats)
+-- postoje samo u REPL-u, a script mode (lusql demo/demo.sql) ih ne
+-- razumije. REPL čita stdin, pa ih ovako možemo izvršiti automatski.
+-- Komentari "--" u ulazu s stdina prolaze (provjereno); "#" ne prolazi.
+-- Na početku se ispisuje banner REPL-a (dva retka).
+-- =====================================================================
+
+
+-- =====================================================================
+-- 1. Fixture iz §14 (isti podaci kao u demo/demo.sql)
+-- =====================================================================
+CREATE TABLE users  (id INTEGER, name TEXT, age INTEGER, city_id INTEGER);
+CREATE TABLE cities (id INTEGER, name TEXT);
+CREATE TABLE orders (id INTEGER, user_id INTEGER, total INTEGER);
+INSERT INTO users  VALUES (1,'Ada',30,10),(2,'Ben',NULL,10),(3,'Cy',40,20),(1000,'Zoe',30,NULL);
+INSERT INTO cities VALUES (10,'Zagreb'),(20,'Split'),(30,'Rijeka');
+INSERT INTO orders VALUES (1,1,50),(2,1,20),(3,3,99),(4,1000,5);
+
+-- Meta-naredbe .tables i .schema (jedine uz .plan, .stats i .help koje REPL ima).
+.tables
+.schema users
+
+
+-- =====================================================================
+-- 2. Plan BEZ ijednog indeksa.
+-- Očekivano: SeqScan(users) + Filter
+-- =====================================================================
+.plan SELECT * FROM users WHERE name = 'Ada';
+
+-- Upit bez indeksa (puni scan). Očekivano: Ada, Cy, Zoe.
+-- Isti ovaj upit ponavlja se u odjeljku 4 nakon CREATE INDEX: rezultati
+-- moraju biti IDENTIČNI (indeks mijenja plan, ne rezultat; §8).
+.plan SELECT * FROM users WHERE age >= 30;
+SELECT * FROM users WHERE age >= 30;
+
+
+-- =====================================================================
+-- 3. HASH indeks na id.
+-- Očekivano: IndexScan(users, idx_users_id, id = 1000)
+-- Upit po stupcu bez indeksa (name) i dalje ostaje: SeqScan(users) + Filter
+-- =====================================================================
+CREATE INDEX idx_users_id ON users(id) USING HASH;
+.plan SELECT * FROM users WHERE id = 1000;
+.plan SELECT * FROM users WHERE name = 'Ada';
+SELECT * FROM users WHERE id = 1000;
+
+
+-- =====================================================================
+-- 4. BTREE indeks na age: raspon preko indeksa.
+-- Očekivano: IndexScan(users, idx_users_age, age >= 30)
+-- Isti SELECT kao u odjeljku 2: isti retci (Ada, Cy, Zoe).
+-- =====================================================================
+CREATE INDEX idx_users_age ON users(age) USING BTREE;
+.plan SELECT * FROM users WHERE age >= 30;
+SELECT * FROM users WHERE age >= 30;
+
+-- Sad .schema prikazuje i indekse.
+.schema users
+
+
+-- =====================================================================
+-- 5. Plan za JOIN s 3 tablice: NestedLoopJoin, a na unutarnjoj strani
+-- IndexScan gdje postoji indeks (users.id je HASH indeksiran).
+-- Stvarni izlaz (planer je preuredio redoslijed: orders je vanjska strana):
+--   Project([u.name, c.name, o.total])
+--   └─ NestedLoopJoin(on: u.city_id = c.id)
+--      ├─ NestedLoopJoin(on: o.user_id = u.id)
+--      │  ├─ SeqScan(orders)
+--      │  └─ IndexScan(users, idx_users_id, id = o.user_id)
+--      └─ SeqScan(cities)
+-- =====================================================================
+.plan SELECT u.name, c.name, o.total FROM users u JOIN cities c ON u.city_id = c.id JOIN orders o ON o.user_id = u.id;
+
+-- Self-join (users u JOIN users v): vanjska strana je puni scan, unutarnja IndexScan.
+-- Stvarni izlaz:
+--   Project([u.name])
+--   └─ NestedLoopJoin(on: u.id = v.id)
+--      ├─ SeqScan(users)
+--      └─ IndexScan(users, idx_users_id, id = u.id)
+.plan SELECT u.name FROM users u JOIN users v ON u.id = v.id;
+
+-- Isti join se izvršava; rezultat je isti kao u demo/demo.sql
+-- (Ada-Zagreb-50, Ada-Zagreb-20, Cy-Split-99).
+SELECT u.name, c.name, o.total FROM users u JOIN cities c ON u.city_id = c.id JOIN orders o ON o.user_id = u.id;
+
+
+-- =====================================================================
+-- 6. .stats u in-memory modu nema buffer pool.
+-- (S --db <dir> ispisuje statistiku poola.)
+-- =====================================================================
+.stats
+
+.exit

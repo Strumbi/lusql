@@ -123,6 +123,18 @@ add_custom_target(golden-update
   COMMAND ${LUSQL_GOLDEN_RUNNER} $<TARGET_FILE:lusql> ${LUSQL_GOLDEN_DIR} --update-golden
   DEPENDS lusql USES_TERMINAL)
 
+# Golden nad demo skriptama (13.3): demo/demo.sql (script mode) i demo/demo-plan.txt (REPL preko stdina).
+# Ocekivani izlazi su u tests/golden_demo/; skripte se ne kopiraju. Regeneracija: target demo-golden-update.
+set(LUSQL_DEMO_GOLDEN ${CMAKE_CURRENT_SOURCE_DIR}/demo_golden.sh)
+add_test(NAME demo_golden_script
+  COMMAND bash ${LUSQL_DEMO_GOLDEN} $<TARGET_FILE:lusql> ${PROJECT_SOURCE_DIR} script)
+add_test(NAME demo_golden_repl
+  COMMAND bash ${LUSQL_DEMO_GOLDEN} $<TARGET_FILE:lusql> ${PROJECT_SOURCE_DIR} repl)
+add_custom_target(demo-golden-update
+  COMMAND bash ${LUSQL_DEMO_GOLDEN} $<TARGET_FILE:lusql> ${PROJECT_SOURCE_DIR} script --update-golden
+  COMMAND bash ${LUSQL_DEMO_GOLDEN} $<TARGET_FILE:lusql> ${PROJECT_SOURCE_DIR} repl --update-golden
+  DEPENDS lusql USES_TERMINAL)
+
 # Korak 3.5: catalog smije ovisiti samo o common/ (type, error, ident).
 add_test(NAME catalog_deps
   COMMAND ${CMAKE_COMMAND} -DDIR=${PROJECT_SOURCE_DIR}/src/catalog
@@ -296,3 +308,11 @@ set_tests_properties(cli_deps_selftest PROPERTIES
 add_executable(lusql_public_api_check public_api/check.cpp)
 target_link_libraries(lusql_public_api_check PRIVATE lusql::core lusql::warnings)
 add_test(NAME public_api_check COMMAND lusql_public_api_check)
+
+# Benchmark (faza 13.1): smoke provjerava SAMO exit kod 0 (planovi, identični retci, očekivani
+# brojevi). Ubrzanje se nikad ne provjerava: u Debug+ASan buildu je besmisleno i nestabilno.
+add_test(NAME bench_smoke COMMAND lusql_bench --rows 2000 --reps 3 --warmup 1)
+add_test(NAME bench_badargs COMMAND lusql_bench --rows abc)
+set_tests_properties(bench_badargs PROPERTIES WILL_FAIL FALSE PASS_REGULAR_EXPRESSION "needs a non-negative integer")
+add_test(NAME bench_badargs_exit
+  COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:lusql_bench> -P ${CMAKE_CURRENT_SOURCE_DIR}/bench_exit2.cmake)

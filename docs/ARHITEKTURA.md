@@ -1,8 +1,90 @@
-# Arhitektura trajne pohrane
+# Arhitektura lusql-a
 
-Dokument opisuje kako lusql sprema podatke na disk (§9, faza 11): format datoteka, buffer pool, rollback journal,
-oporavak i donesene odluke. Sve navedeno provjerljivo je u `src/storage/`, `src/engine/` i u `LOG.md`.
-Ostatak pipelinea (tokenizer, parser, analyzer, planner, executor) opisan je u `PLAN.md` i `docs/JEZIK.md`.
+Dokument ima dva dijela. **Dio A** opisuje slojeve pipelinea i invarijante koje ih drže na okupu, uključujući odluku o NULL-u
+u indeksu (§1, §8). **Dio B** (odjeljci 1–6) opisuje trajnu pohranu: format datoteka, buffer pool, rollback journal, oporavak
+i donesene odluke (§9, faza 11). Sve navedeno provjerljivo je u `src/`, u testovima i u `LOG.md`.
+
+# Dio A — Pipeline
+
+## A.1 Slojevi
+
+```
+Engine::execute(sql)                                     src/engine/engine.cpp
+   |
+   v
+Tokenizer -> Parser  ->  AST (nepromjenjiv)              src/sql/
+   |
+   v
+Analyzer / Binder  (ovisi o Catalogu)                    src/analyzer/
+   |   imena -> pozicije, tipovi, dvosmislenost; sve greške prije dodira storagea
+   v
+Planner  (Catalog + brojevi redaka)                      src/planner/
+   |   ScanPlan / JoinPlan / ProjectPlan; odabir pristupa: Seq, IndexEq, IndexRange, IndexParam
+   v
+Executor  (Volcano: open / next / close)                 src/executor/
+   |
+   v
+StorageEngine (apstraktno sučelje)                       src/storage/
+   |-- InMemoryStorage        + indeksi (src/index/)
+   `-- PersistentStorage      + indeksi, dio B
+```
+
+`Catalog` (`src/catalog/`) drži sheme i definicije indeksa, **bez podataka**. Ovisnosti idu samo prema dolje: Catalog i
+StorageEngine ne znaju za parser, analyzer ni executor. Smjer ovisnosti među modulima provjeravaju mehanički ctestovi
+`*_deps` (`tests/CMakeLists.txt`, skripta `tests/check_module_deps.cmake`).
+
+| Sloj | Što radi | Što NE radi |
+|---|---|---|
+| Tokenizer, Parser (`src/sql/`) | ručno pisani; rekurzivni spust, izrazi precedence climbingom; daje AST | ne zna za Catalog; ne provjerava imena ni tipove (`CREATE TABLE t (a FOO)` je sintaktički ispravan) |
+| Analyzer (`src/analyzer/binder.cpp`) | razrješava imena u **pozicije** (slotove), provjerava tipove, dvosmislene stupce, `comparable()`/`assignable()` | ne dira storage |
+| Planner (`src/planner/planner.cpp`) | bira IndexScan ako postoji prikladan indeks, inače SeqScan + Filter; redoslijed spajanja | ne izvršava ništa; `.plan` ispisuje stablo (`plan_printer.cpp`) |
+| Executor (`src/executor/`) | gradi stablo operatora iz plana, radi po pozicijama | ne razrješava imena |
+| Storage (`src/storage/`) | jedino mjesto koje mijenja retke i ažurira sve indekse tablice | ne zna za SQL |
+
+Javni API je `include/lusql/` (`Engine`, `Result`, `Value`, `Error`). **Jedina ulazna točka je `Engine::execute(sql)`**; REPL
+(`src/cli/`), script mode i web konzola (`src/ui/`) ne sadrže logiku enginea, samo zovu `Engine`.
+
+`Engine::execute` parsira jednu naredbu, veže je (`analyzer::Binder(catalog).bind`), a tek zatim otvara granicu naredbe
+`beginStatement` / `commitStatement` / `rollbackStatement` (odjeljak 4.6). Greška bilo kojeg sloja vraća se kao vrijednost
+`Error` s vrstom (`ErrorKind`) i, gdje je poznata, pozicijom; `execute` ne baca.
+
+## A.2 Invarijante
+
+1. **Jedna `compare()`.** Sve usporedbe vrijednosti idu kroz `compare()` u `src/common/compare.cpp`; ona vraća trostruku logiku
+   TRUE/FALSE/UNKNOWN (`src/common/tri.h`). `NULL = NULL` je UNKNOWN. `WHERE` i `JOIN ON` propuštaju samo TRUE. Nema implicitne
+   konverzije string ↔ broj; `comparable()` dopušta samo jednake tipove (INTEGER i DOUBLE se ne uspoređuju).
+2. **Parser samo sintaksa, analyzer značenje.** Semantičke greške (nepoznata tablica/stupac, dvosmislen stupac, nesukladni tipovi)
+   bacaju se **prije** nego executor dotakne ijedan red.
+3. **Volcano.** Svaki operator ima `open() / next() / close()` (`src/executor/operator.h`). `open()` uvijek kreće ispočetka, jer
+   NestedLoopJoin iznova otvara desnu stranu.
+4. **DML je validate-then-apply.** UPDATE i DELETE (`src/executor/dml.cpp`) prvo u fazi COLLECT prikupe sve parove (RID, red) i
+   izračunaju nove vrijednosti, a tek onda primjenjuju. Pogreška u COLLECT-u (npr. tip) mijenja nula redaka. UPDATE kompenzira
+   neuspjeh usred APPLY-ja vraćanjem starih redaka. **DELETE nad `InMemoryStorage` se u APPLY fazi ne kompenzira** (odluka iz
+   faze 9: `remove` postavlja tombstone, a RID se ne smije oživjeti ni dobiti novi); nad `PersistentStorage` neuspjelu naredbu
+   poništava rollback journal (odjeljak 4.6). Taj slučaj nema test (vidi `docs/POKRIVENOST.md`, stavka 4.10).
+5. **RID je stabilan.** Brisanje postavlja tombstone, retci se nikad ne pomiču, RID se ne koristi ponovno. Red kraći od sheme
+   (nakon `ADD COLUMN`) dopunjuje se NULL-ovima.
+6. **Storage je jedino mjesto koje mijenja retke i ažurira sve indekse tablice.** Upit preko indeksa i preko punog scana mora vratiti
+   iste retke istim redoslijedom (RID-ovi iz indeksa su sortirani uzlazno, kao SeqScan).
+
+## A.3 Indeksi i NULL (odluka, §8)
+
+**NULL se ne upisuje u indeks, a isto vrijedi i za NaN.** Ugovor je u zaglavlju `src/index/index.h`: `insert`/`remove` s takvim
+ključem su no-op, a `lookup`/`range` ih ne vraćaju; odluku provodi `src/index/value_key.cpp`. Indeksi su `HASH` (samo jednakost) i
+`BTREE` (jednakost i raspon), `src/index/hash_index.cpp` i `btree_index.cpp`.
+
+Posljedice:
+
+- **`IS NULL` uvijek ide preko SeqScan + Filter**, čak i kad stupac ima indeks, jer indeks retke s NULL-om ne poznaje. Provjereno
+  izvršavanjem: za `CREATE INDEX i ON t (a) USING BTREE` plan `WHERE a IS NULL` je `SeqScan(t) + Filter`, a `WHERE a = 5` je
+  `IndexScan(t, i, a = 5)`.
+- Isto je s `=`, `<`, … prema NULL-u: usporedba s NULL-om je UNKNOWN i ionako ne propušta red, pa izostanak iz indeksa ne mijenja rezultat.
+- `UPDATE` na NULL i s NULL-a ispravno dodaje/uklanja ključ (test `StorageIndexContract.UpdateToNullAndFromNull`).
+- `CREATE INDEX` nad stupcem s NULL-ovima preskače te retke (test `Ddl.CreateIndexOverNullsSkipsThem`).
+
+# Dio B — Trajna pohrana
+
+Odjeljci 1–6 odnose se na `PersistentStorage`. `InMemoryStorage` ne koristi ništa od toga.
 
 ## 1. Pregled
 
@@ -43,7 +125,7 @@ StorageEngine (apstraktno sučelje)
 | `catalog.bin` | serijalizirani Catalog (magic `LUSQLCAT`, verzija 1, tablice, stupci, indeksi, FNV-1a-64 checksum na kraju) |
 | `<table_id>.tbl` | jedna datoteka po tablici; `table_id` desetično bez vodećih nula (`1.tbl`, `12.tbl`) |
 | `journal` | rollback journal tekuće naredbe; postoji samo dok naredba traje ili nakon pada |
-| `lock` | ime je rezervirano (`dbdir::kLockFile`), ali ga kod zasad ne koristi (vidi odjeljak 4.7) |
+| `lock` | ekskluzivni neblokirajući `flock` koji `PersistentStorage::open` drži dok storage živi (druga instanca dobiva `internal: storage: database ... is locked by another process`); datoteka se stvara i nikad ne briše (test `PersistentOpenTest.LockFileIsCreatedAndNeverRemoved`) |
 | `*.tmp` | privremene datoteke atomarne zamjene (`catalog.tmp`); nikad nisu commit točka |
 
 ### 2.2 Stranica (4096 B)
@@ -247,19 +329,25 @@ pukao. Dvostruko poništavanje je ista klasa greške.
 
 ### 4.7 Pokretanje
 
-Ciljni redoslijed (PLAN 11c.5):
+`Engine::persistent(dir, opts)` (`src/engine/engine.cpp`) radi ovim redoslijedom; `lusql --db <dir>` ga zove:
 
-1. `dbdir::removeStaleTmp` — briše zaostale `*.tmp` (pad prije rename-a).
-2. Učitaj `catalog.bin` (`Catalog::deserialize`; magic, verzija i checksum se provjeravaju).
-3. `PersistentStorage::recoverFromJournal()` — oporavak journala (prije prvog čitanja stranica).
-4. `dbdir::removeOrphanTableFiles(dir, keep)` — briše `<id>.tbl` kojih nema u catalogu (pad nakon catalog commita, a prije `unlink`a, ili pad prije commita `CREATE TABLE`).
-5. `attachTable` po tablici iz cataloga — učitava broj stranica i `live_rows`; stranice se inače otvaraju na zahtjev.
-6. Indeksi se **grade skeniranjem** (`createIndex`), jer se ne spremaju.
+1. `PersistentStorage::open`: `dbdir::openOrCreate`, `flock` na `lock`, `dbdir::removeStaleTmp` (zaostali `*.tmp`, pad prije
+   rename-a), čitanje `catalog.bin` i `Journal::replay` (oporavak journala, prije prvog čitanja stranica). Ako `catalog.bin` ne
+   postoji, a postoje datoteke tablica ili journal, to je `corrupt`.
+2. `Catalog::deserialize` (magic, verzija i checksum se provjeravaju). Nova baza dobiva prazan catalog zapisan istim okvirom kao
+   DDL (begin → `persistCatalog` → commit).
+3. `removeOrphans`: briše `<id>.tbl` kojih nema u catalogu (pad nakon catalog commita, a prije `unlink`a, ili pad prije commita
+   `CREATE TABLE`).
+4. `attachTable` po tablici iz cataloga: učitava broj stranica i `live_rows`; stranice se inače otvaraju na zahtjev.
+5. Indeksi se **grade skeniranjem** (`createIndex`), jer se ne spremaju.
 
-**Stanje implementacije:** pojedini koraci postoje kao funkcije (`removeStaleTmp`, `removeOrphanTableFiles`,
-`recoverFromJournal`, `attachTable`), ali ih nijedan kod izvan testova još ne poziva u tom redoslijedu: `Engine` zasad ima samo
-`Engine::inMemory()`, a datoteka `lock` se ne koristi. Povezivanje je korak 11c.5; do tada ovaj odjeljak opisuje cilj, a ne ponašanje
-izvršne datoteke.
+**Kako se pad testira.** PLAN.md 11c opisuje `fork()` + `kill -9`; stvarni mehanizam u glavnom testu pada
+(`tests/persistence/crash_test.cpp`) je drukčiji. Roditelj pokreće isti test binarij kroz `posix_spawn` s okolinom
+`LUSQL_CRASH_AT`, a dijete se ubija sa `raise(SIGKILL)` u `fault::crashPoint` (`src/storage/fault.cpp`) na determinističkoj točki
+usred naredbe. Dokazuje se isto (proces je umro bez destruktora, a ponovno otvaranje daje konzistentnu bazu), ali točka pada nije
+vremenski nasumična i nije vanjski `kill` (vidi odjeljak 5). Razlog za `posix_spawn` (komentar u testu): pod ASan-om na macOS-u
+dijete može umrijeti unutar samog `fork()`-a, u atfork handleru, a ta smrt izgleda kao `SIGKILL` iz `crashPoint`-a pa bi test
+lažno prošao. `fork()` + `execve()` koriste dva druga testa (grep po `tests/`, `src/` i `bench/` ne nalazi treći): `tests/unit/db_dir_atomic_test.cpp` (atomarna zamjena datoteke, dijete se ubija na točki pada) i `tests/unit/persistent_open_test.cpp` (dokaz da deskriptor `lock` ne preživi `execve`).
 
 ## 5. Poznata ograničenja
 
@@ -272,6 +360,12 @@ izvršne datoteke.
 - `dropTable(T)` pa `createTable(T)` u istoj naredbi trajno briše staru datoteku. Engine radi jedan DDL po naredbi, pa je to nedostižno.
 - **Indeksi i "collect" faza DML-a su u memoriji**, O(broj redaka). "Podaci veći od memorije" odnosi se na **stranice u poolu**
   (scan, tablica), ne na indekse ni na skup redaka koje DML prikupi prije primjene.
+- **SELECT materijalizira cijeli rezultat.** `executor::runSelect` (`src/executor/select.cpp`, `result.rows.push_back` u petlji nad operatorom; `Engine` ga u `src/engine/engine.cpp:runSelect` prenosi u `RowSet`) skuplja **cijeli** rezultat u `RowSet` prije
+  nego išta izađe iz enginea. Volcano operatori rade red po red, ali izlaz se materijalizira. Posljedica: `SELECT` nad rezultatom
+  većim od dostupne memorije sruši proces, pa tvrdnja „rad s podacima većima od memorije" vrijedi za **skeniranje stranica**
+  (buffer pool drži fiksan broj frameova), ne za veličinu rezultata. **To je svjesna odluka, ne propust:** ograničenje je poznato,
+  utvrđeno pregledom koda i svjesno prihvaćeno. Streaming bi tražio kursor u `Result` i promjenu javnog API-ja, a time i CLI-ja, web konzole i velikog
+  dijela testova; to je opseg nove faze, a ne završnice. Vidi i `docs/POKRIVENOST.md` (stavke 1.8, 9.16, 15.12).
 - Nema WAL-a, transakcija preko više naredbi (svaka naredba je jedna transakcija), višedretvenosti ni overflow stranica za velike retke.
 - Ako `replaceFileAtomic` baci nakon `rename` (npr. `fsync` direktorija), disk može već imati novi catalog dok naredba javlja
   grešku. Obje verzije su konzistentne s datotekama na disku.

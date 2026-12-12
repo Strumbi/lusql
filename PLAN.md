@@ -297,11 +297,11 @@ lusql/
 
 ## Faza 13 — Benchmark, završno testiranje i dokumentacija (§8, §15, §16)
 
-- [ ] 1. `lusql_bench`: tablica s ≥ 10 000 (i 100 000) redaka, zagrijavanje, N ponavljanja, medijan vremena — `WHERE id = x` preko hash indeksa, `WHERE age BETWEEN` preko BTREE, isto bez indeksa; ispis tablice ubrzanja. Rezultate zapisati u `LOG.md`.
-- [ ] 2. Pregled pokrivenosti zahtjeva — proći tablicu sljedivosti ispod i označiti svaku stavku.
-- [ ] 3. `demo/demo.sql`: DDL, DML, svi oblici SELECT-a, JOIN s 3 tablice, NULL logika, indeksi + `.plan`, greške svake vrste.
-- [ ] 4. Dovršiti `docs/GRAMATIKA.md`, `docs/JEZIK.md`, `docs/ARHITEKTURA.md`, `README.md` (build, pokretanje, primjeri).
-- [ ] 5. Završni prolaz: ASan/UBSan build bez upozorenja, svi testovi zeleni nad oba storagea.
+- [x] 1. `lusql_bench`: tablica s ≥ 10 000 (i 100 000) redaka, zagrijavanje, N ponavljanja, medijan vremena — `WHERE id = x` preko hash indeksa, `WHERE age BETWEEN` preko BTREE, isto bez indeksa; ispis tablice ubrzanja. Rezultate zapisati u `LOG.md`.
+- [x] 2. Pregled pokrivenosti zahtjeva — proći tablicu sljedivosti ispod i označiti svaku stavku.
+- [x] 3. `demo/demo.sql`: DDL, DML, svi oblici SELECT-a, JOIN s 3 tablice, NULL logika, indeksi + `.plan`, greške svake vrste.
+- [x] 4. Dovršiti `docs/GRAMATIKA.md`, `docs/JEZIK.md`, `docs/ARHITEKTURA.md`, `README.md` (build, pokretanje, primjeri).
+- [x] 5. Završni prolaz: ASan/UBSan build bez upozorenja, svi testovi zeleni nad oba storagea.
 
 ---
 

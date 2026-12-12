@@ -6,15 +6,15 @@ Zašto je lusql pisan u C++20 bez vanjskih biblioteka (osim testova)?
 
 Relacijska baza mora kontrolirati memoriju i raspored podataka:
 
-- **Stranice fiksne veličine (4 KiB).** Koriste se bajt-polja (`std::array<uint8_t, 4096>` ili `std::unique_ptr<uint8_t[]>`). Stranica se adresira ručno — nikad se ne relocira tijekom programa (§7 i §9).
+- **Stranice fiksne veličine (4 KiB).** Stranica je `std::array<uint8_t, 4096>` (`page::PageBuffer`, `src/storage/page_format.h`) unutar framea buffer poola. Frameovi se alociraju jednom i ne relociraju se tijekom rada (§7 i §9).
 
 - **Redovi su kodirani bajt po bajt.** Null bitmap + vrijednosti u fiksnom rasporedu — bez meta-podataka po vrijednosti (§7).
 
-- **Buffer pool s točno ograničenim brojem stranica.** Npr. 64 stranice u memoriji; kad je pool pun, izbacuje se stranica po LRU pravilu (§9). Broj stranica nikad ne prelazi kapacitet.
+- **Buffer pool s točno ograničenim brojem stranica.** Zadano 256 stranica (`--pool <n>`, najmanje 8); kad je pool pun, izbacuje se stranica po LRU pravilu (§9). Broj stranica nikad ne prelazi kapacitet.
 
 ## Performanse
 
-Nativni kod bez interpretera ili garbage collectora. Benchmark indeksa (faza 13) mjeri brzinu na stvarnim podacima.
+Nativni kod bez interpretera ili garbage collectora. Benchmark indeksa (`lusql_bench`, `bench/bench_main.cpp`) uspoređuje upit s indeksom i puni scan; mjerodavan je samo u Release buildu (vidi `README.md`).
 
 ## Determinizam
 
@@ -32,7 +32,7 @@ Dostupne su funkcije `pread`/`pwrite` za čitanje i pisanje stranica, `fsync`/`r
 
 ## Standardna biblioteka je dovoljna
 
-Nema vanjskih ovisnosti u jezgri (§1). Koriste se `std::variant`, `std::map`, `std::unordered_map`, `std::optional`, `std::string_view`, `std::unique_ptr`.
+Nema vanjskih ovisnosti u jezgri (§1). Koriste se `std::variant`, `std::map`, `std::unordered_map`, `std::optional`, `std::string_view`, `std::unique_ptr`. Jedina ovisnost izvan standardne biblioteke je POSIX (`pread`, `pwrite`, `fsync`, `flock`, `rename`) u trajnoj pohrani.
 
 ## Alati
 
@@ -51,5 +51,5 @@ Nema vanjskih ovisnosti u jezgri (§1). Koriste se `std::variant`, `std::map`, `
 ## Nedostaci C++20 i ublažavanje
 
 - **Ručno upravljanje memorijom.** Rješenje: `std::unique_ptr`, `std::shared_ptr`, sanitizeri.
-- **Sporiji razvoj.** Rješenje: GoogleTest testovi po modulu (planirani) otkrivaju greške ranije.
-- **Složenost.** Rješenje: zahtjev §1 propisuje nepromjenjive AST čvorove (planirano, faza 7); `std::variant` za razlikovanje vrsta vrijednosti i čvorova.
+- **Sporiji razvoj.** Rješenje: GoogleTest testovi po modulu (`tests/unit/`), golden testovi i mehanički testovi smjera ovisnosti među modulima (`*_deps`) otkrivaju greške ranije.
+- **Složenost.** Rješenje: AST je nepromjenjiv (`const` članovi, `std::unique_ptr<const T>`, vidi `docs/GRAMATIKA.md`); `std::variant` razlikuje vrste vrijednosti (`include/lusql/value.h`).

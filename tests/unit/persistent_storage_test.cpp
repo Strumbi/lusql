@@ -1264,13 +1264,10 @@ TEST_F(PersistentStorageTest, RollbackUndoesCreateIndexAddColumnDropInReverseOrd
     EXPECT_NO_THROW(s->insert(kT, mkRow(70000)));
 }
 
-// BUG (nalaz za storage-agenta, vidi izvještaj): createTable + dropTable istog id-a u jednoj
-// naredbi pa rollback. Poništavanje DroppedTable premjesti Table iz pendingDrops_ natrag
-// (d.second postaje null), CreatedTable ga zatim obriše, a petlja "vrati dropane tablice" u
-// rollbackStatement emplace-a null unique_ptr pod id 7; reloadTable(7) tada dereferencira null
-// (persistent_storage.cpp, grana !ddlCommitted_ u rollbackStatement). Engine ne može doći do ovog
-// slučaja (jedan DDL po naredbi), ali ugovor u storage_engine.h to dopušta. Isključeno dok se ne
-// popravi; makni DISABLED_ nakon popravka.
+// createTable + dropTable istog id-a u jednoj naredbi pa rollback. Nekad je to bio bug (null
+// unique_ptr pod id 7 u rollbackStatement, pa dereferenciranje u reloadTable); popravljen je i
+// test je aktivan. Engine ne može doći do ovog slučaja (jedan DDL po naredbi), ali ugovor u
+// storage_engine.h to dopušta.
 TEST_F(PersistentStorageTest, RollbackOfCreateTableThenDropTableLeavesNoTable) {
     auto s = open();
     s->beginStatement();

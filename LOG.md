@@ -1824,7 +1824,7 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
   - **`kill -9` ne dokazuje `fsync` redoslijed**: page cache preživi smrt procesa, pa testovi dokazuju da baza preživi **gašenje procesa**, ne **nestanak napajanja**. §9 traži prvo. Redoslijed brani dizajn (`PageIO`), ne test.
   - `dropTable(T)` pa `createTable(T)` u istoj naredbi trajno briše staru datoteku; Engine radi jedan DDL po naredbi, pa je to nedostižno.
   - `mid_recovery` se okida samo jednom po `replay`, pa pad nakon druge vraćene stranice nije dosežan.
-  - `ulimit_pool` još nije izvršen ni na jednoj stvarnoj konfiguraciji.
+  - ~~`ulimit_pool` još nije izvršen ni na jednoj stvarnoj konfiguraciji.~~ **Ispravak (2026-12-12, korak 13.2):** netočno. CI run 48894683868 (main, 2026-12-11) pokazuje Passed na `linux-gcc (Release)` i `linux-clang (Release)`; test se preskače samo lokalno (macOS, Debug/ASan).
 - **Proces (nastavak ranijih unosa):**
   - **Šest palih gateova u fazi, od čega dva lažna pozitiva** u `eval_capture.py`, oba nova razreda: (1) **višeizvorni `cp`** — regex za `cp|mv|install` pretpostavlja `cp IZVOR ODREDIŠTE`, pa je kod `cp -R CMakeLists.txt cmake include src tests bench "$S/neg/"` kao odredište uzet **drugi** operand (`cmake`); (2) **razmak u putanji repoa** — putanja sadrži `5. semestar/AI agenti i automatizacija`, pa se necitirana putanja razlomila i `semestar/AI` je zabilježen kao meta pisanja. Nijedan agent nije ništa zapisao izvan svog područja; provjereno `git status`-om i commitom po commitu.
   - **Tri stvarna prekršaja:** `sed -i.bak` nad `CMakeLists.txt` (storage-agent, 11c.2; `.bak` počišćen, build na kraju čist), `sed -i` nad `crash_test.cpp` (test-agent, 11c.2; sam prijavio i ispravio `Edit`-om) te izlazak test-agentova područja **po izričitom nalogu orkestratora** (uklanjanje `DISABLED_` prefiksa). Obrazac „pisanje izvora kroz shell" time je u fazi 11 zabilježen **četvrti i peti put ukupno**, kod različitih agenata.
@@ -1949,7 +1949,7 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
 - **Ostalo otvoreno:**
   - Popravak `posix_spawn` treba potvrdu kroz više punih pokretanja i na Linux CI-ju.
   - Pozicije grešaka pri izvršavanju selekcije relativne su na selekciju, ne na cijeli editor.
-  - `ulimit_pool` još nije izvršen ni na jednoj stvarnoj konfiguraciji (naslijeđeno iz faze 11).
+  - ~~`ulimit_pool` još nije izvršen ni na jednoj stvarnoj konfiguraciji (naslijeđeno iz faze 11).~~ **Ispravak (2026-12-12, korak 13.2):** netočno. CI run 48894683868 (main, 2026-12-11) pokazuje Passed na `linux-gcc (Release)` i `linux-clang (Release)`; test se preskače samo lokalno (macOS, Debug/ASan).
   - README i `docs/` ažuriraju se u fazi 13 (korak 13.4).
 
 ## 2026-12-11 — Izvan plana (chore/eval-gatevi): ispravci gateova mjernog sustava
@@ -1967,3 +1967,134 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
 - **Testovi:** `.claude/hooks/tests/test_gate_izuzeca.py` narastao je sa 189 na 295 testova, svi prolaze. Pali gateovi nad zatečenim zapisima: **37 → 30** (šest ukida alat, sedmi `areas.json` kroz `CLAUDE.md`). C++ suite nije dirnut.
   - **Zašto alat danas ispisuje 31, a ne 30:** razlika je jedan noviji run. Test-agent je pri ispitivanju guard hooka pokušao upisati `zz_probe_guard.cpp` u korijen repoa i pao mu je gate „područje". Hook je upis blokirao i datoteka nikad nije nastala; gate pada na zabilježeni pokušaj. Nije riječ o regresiji ovih izmjena.
 - **Otvoreno (poznata preostala ograničenja, svjesno ostavljena):** izuzetak `samo_git_provjera` i dalje priznaje process substitution (`cat <(touch f)`, `git diff <(touch f) x`) i `git ls-remote "ext::touch f"`. Obje rupe postoje otprije i korisnik je odlučio da se sada ne diraju. Ozbiljnost je niska: izuzetak se koristi na jednom mjestu (gate „testovi pokrenuti" za test-agenta) i samo pretvara FAIL u „nije mjereno"; ne zaobilazi gate „područje" ni gate pisanja kroz shell. Opisano i u `docs/AGENTI.md`, §6.
+
+## 2026-12-12 — Faza 13, korak 13.1: `lusql_bench` (mjerenje indeksa, §8)
+- **Što je napravljeno:**
+  - `bench/bench_main.cpp`: cijela implementacija zamijenila je placeholder od 9 redaka; koristi samo `lusql/...` i std headere. Root `CMakeLists.txt` nije mijenjan, cilj `lusql_bench` postoji od faze 1.
+  - Tablice od 10 000 i 100 000 redaka, zagrijavanje, N ponavljanja, medijan vremena i ispis tablice ubrzanja za tri upita: `WHERE id = K` (HASH), `WHERE age BETWEEN 40 AND 41` (BTREE) i, informativno, `WHERE age BETWEEN 0 AND 49` (BTREE, ~50 % redaka).
+  - CLI: `--rows` (ponavljajući, najmanje 100, zadano 10000 i 100000), `--reps` (zadano 31), `--warmup` (zadano 5), `--help`. Exit kodovi: 0 / 1 (greška enginea ili provjere točnosti) / 2 (krivi argumenti). Na stderr upozorava kad nije Release build ili kad je sastavljen s AddressSanitizerom, ali ne odbija rad.
+  - `tests/CMakeLists.txt`: tri nova ctesta; nova datoteka `tests/bench_exit2.cmake`.
+- **Ključne odluke i zašto:**
+  - **Zasebna tablica `bench_seq` umjesto `DROP INDEX`.** Parser `DROP INDEX` odbija kao `unsupported` (`src/sql/parser.cpp`), pa ta varijanta otpada. Neovisno o tome, zasebna tablica je poštenija: obje varijante mjere se nad istim stanjem, isprepleteno, bez asimetrije zbog gradnje i rušenja indeksa između mjerenja; podaci su identični jer dolaze iz istog generatora.
+  - **Mjeri se cijeli `execute()`** (tokenize, parse, bind, plan, execute). Engine nema keš plana, pa svaki poziv radi sve iznova. Kod `id = K` fiksni trošak parsiranja dominira indeksiranom stranom, pa je izmjereno ubrzanje **donja granica**, a ne precijenjeno.
+  - **Generator je `std::mt19937_64` sa sjemenom 20261212, bez `std::uniform_int_distribution`.** Izlaz distribucije definira implementacija (libc++ i libstdc++ se razlikuju), pa očekivani brojevi redaka ne bi bili prenosivi; izlaz `mt19937_64` je standardiziran.
+  - **Metodologija:** zagrijavanje 5, N = 31 (neparno, pa je medijan jednoznačan), medijan preko `std::nth_element` (ne prosjek), `std::chrono::steady_clock`, µs. Mjerenja su isprepletena (idx, seq, idx, seq…) da drift frekvencije i termika pogode obje strane jednako. Osam eq ključeva rotira se po uzorcima. SQL stringovi grade se izvan mjerenog intervala; `volatile gSink` sprječava eliminaciju.
+  - **Provjera točnosti je uvjet za exit 0 i radi se prije mjerenja.** Plan mora sadržavati `IndexScan(bench_idx, bench_idx_id` odnosno `IndexScan(bench_idx, bench_idx_age`, a seq varijanta `SeqScan(bench_seq)`, čime se jamči da se mjeri ono što se tvrdi. Zatim se uspoređuju `columns`, multiskup redaka (sortirani parovi id/age) i očekivani broj redaka. To je ujedno izvršna provjera invarijante §8: upit preko indeksa i preko punog scana vraća identične retke.
+  - **INSERT pa tek onda `CREATE INDEX`**, čime se usput ispituje i zahtjev §8 da se indeks gradi iz postojećih redaka. Punjenje je u batchevima od 1000 redaka.
+  - **ctest nikad ne provjerava ubrzanje, samo točnost.** Vremena nisu deterministička, a u Debug+ASan buildu su i besmislena. Benchmark zato ne ide ni u golden testove.
+- **Rezultati** (Darwin arm64, Apple clang 21.0.0 (clang-2100.4.1.1); naredba `cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release && cmake --build build/release --target lusql_bench && ./build/release/lusql_bench`; doslovni stdout):
+  ```
+  lusql_bench 0.1.0  build: Release  sanitizers: off  warmup=5 reps=31
+  load: 10000 rows x2 tables in 20.0 ms, CREATE INDEX x2 in 2.6 ms
+  load: 100000 rows x2 tables in 116.6 ms, CREATE INDEX x2 in 21.3 ms
+
+  rows     query                            rows_out  seq_median_us  idx_median_us   speedup
+  10000    id = K (HASH)                           1          584.6            2.8    209.4x
+  10000    age BETWEEN 40 AND 41 (BTREE)         206          653.6           17.0     38.4x
+  10000    age BETWEEN 0 AND 49 (BTREE)         5025          732.0          389.7      1.9x
+  100000   id = K (HASH)                           1         4852.8            3.7   1308.7x
+  100000   age BETWEEN 40 AND 41 (BTREE)        1912         5777.8          160.2     36.1x
+  100000   age BETWEEN 0 AND 49 (BTREE)       49961         7020.1         4035.1      1.7x
+  (min us seq/idx: 10000/id:553.6/2.6 10000/age:621.6/16.0 10000/age:721.1/387.5 100000/id:4542.8/3.1 100000/age:5670.7/132.9 100000/age:6941.9/4014.8)
+  checksum: 4111632
+  ```
+  - Treći redak po n (`BETWEEN 0 AND 49`, ~50 % redaka) je **informativan**: pokazuje gdje se indeksni raspon prestaje isplatiti (1.9x i 1.7x). Nije predmet nijednog testa ni tvrdnje.
+- **Testovi:** suite **2075 → 2078 prošlih, 0 palih** (+3). Debug build (ASan/UBSan, `-Werror`): nula upozorenja. `ctest -N` nabraja 2080 testova, a ctest run javlja `out of 2078`; razliku čine točno 2 disabled testa, `AtomicChild.Job` i `CrashChild.Job` (GoogleTest `DISABLED_` pomoćni testovi koje pokreću drugi testovi, pa se nikad ne izvršavaju sami). Zaglavlje `out of N` isključuje disabled, a uključuje preskočene. Preskočenih je 9: 8 iz obitelji `Kinds/IdxScan.*` (varijante nad `Hash`, plus `RangeOnHashThrowsInternalOnOpenNotOnConstruction/BTree`) i `ulimit_pool`; nijedan nije pao. Pribraja li ctest preskočene u broj „passed", iz sažetka nije utvrđeno. Novi ctestovi:
+  - `bench_smoke`: `lusql_bench --rows 2000 --reps 3 --warmup 1` u Debug+ASan buildu, provjerava samo exit kod 0.
+  - `bench_badargs`: `--rows abc` mora ispisati "needs a non-negative integer".
+  - `bench_badargs_exit`: poseban test za exit kod 2, kroz `tests/bench_exit2.cmake`. Dva testa jer `PASS_REGULAR_EXPRESSION` zamjenjuje provjeru exit koda, a `WILL_FAIL` bi prihvatio i exit 1.
+- **Odstupanja od plana:**
+  - Zaglavlje ispisuje "non-Release" umjesto "Debug". Program razlikuje isključivo je li definiran `NDEBUG` (`kRelease` u `bench/bench_main.cpp`): "non-Release" znači da `NDEBUG` nije definiran (dakle Debug), dok se `Release` i `RelWithDebInfo` (CMake i za njega definira `NDEBUG`) oba prikazuju kao "Release". (Ranija verzija ovog unosa krivo je navodila da se RelWithDebInfo prikazuje kao "non-Release".)
+  - Dodan je treći ctest (`bench_badargs_exit`) umjesto predviđena dva.
+  - Uzorak je jedan `execute()`; prelazak na 16 execute-a po uzorku nije bio potreban jer je eq indeks stabilan (min 2.6 µs naspram medijana 2.8 µs).
+  - Redak `load:` ide prije tablice, ne ispod nje.
+  - Opcionalni ctest za tekstualnu provjeru includea u `bench/` nije dodan.
+- **Otvoreno / sljedeće:** benchmark mjeri samo `InMemoryStorage`; `PersistentStorage` (buffer pool, I/O) namjerno nije mjeren jer bi dodao šum i izlazi izvan opsega koraka. Ubrzanje se ne provjerava automatski, nego ručno u Release buildu.
+
+## 2026-12-12 — Faza 13, korak 13.3: `demo/demo.sql` (demo skripta, §16)
+- **Što je napravljeno:**
+  - `demo/demo.sql` (370 redaka): izvršava se kao `./build/lusql demo/demo.sql`, izlazni kod 0.
+  - `demo/demo-plan.txt` (98 redaka): ulaz za REPL, izvršava se kao `./build/lusql < demo/demo-plan.txt`, izlazni kod 0.
+  - `tests/demo_golden.sh` (nova), `tests/golden_demo/demo.out` (237 redaka, 3903 B), `tests/golden_demo/demo-plan.out` (63 retka, 1493 B) i blok u `tests/CMakeLists.txt`.
+  - Pokrivene su sve stavke koraka: DDL (`CREATE TABLE`, `ALTER TABLE ADD COLUMN` s dokazom da stari redak daje NULL, `CREATE INDEX` HASH i BTREE, `DROP TABLE`, `DROP TABLE IF EXISTS`), DML (višeredni i jednoredni `INSERT`, `UPDATE`, `DELETE`, uključujući 0 pogođenih redaka), podržani oblici SELECT-a, JOIN s 3 tablice po fixtureu §14, NULL logika, indeksi + `.plan`, greške.
+  - Greške (§12): `include/lusql/error.h` ima 14 vrsta, demo pokriva 12, sve koje se mogu izazvati iz SQL-a. Nepokrivene su `Corrupt` (oštećeni podaci na disku) i `Internal` (kršenje invarijante enginea); nijednu ne izaziva korisnički SQL.
+  - Poklapanje s §14 provjereno: `age > 30` daje Cy; `age = 30` Ada, Zoe; `age <> 30` Cy; `IS NULL` Ben (demo dodaje i Di s NULL); `id = 999` 0 redaka; JOIN 2 tablice Ada–Zagreb, Ben–Zagreb, Cy–Split; JOIN 3 tablice Ada–Zagreb–50, Ada–Zagreb–20, Cy–Split–99; `age >= 30` s BTREE Ada, Cy, Zoe; `UPDATE users SET age = 'x'` daje grešku tipa uz 0 promijenjenih. `.plan` izlazi doslovno odgovaraju §14: `IndexScan(users, idx_users_id, id = 1000)` i `SeqScan(users) + Filter`.
+- **Ključne odluke i zašto:**
+  - **`.plan` ne radi u script modeu, zato dvije datoteke.** Empirijski: `.plan` u `.sql` datoteci daje `error: parse error at line N, column 1: unexpected '.'`. Meta-naredbe postoje samo u REPL-u (`src/cli/repl.cpp`), a REPL čita stdin. Umjesto da se „indeksi + `.plan`" pokrije samo komentarom, `demo/demo-plan.txt` ide kroz stdin pa je `.plan` stvarno izvršen, a ne samo opisan.
+  - Meta-naredbe koje stvarno postoje (provjereno u `src/cli/repl.cpp`): `.help`, `.tables`, `.schema <table>`, `.plan <sql>`, `.stats`, `.exit`. U in-memory modu `.stats` ispisuje `stats: in-memory storage (no buffer pool)`.
+  - Komentari u REPL ulazu: `--` prolazi, `#` ne (daje `parse error … unexpected character '#'` i pojede idući redak). Zato se koristi samo `--`.
+  - **Nepodržane konstrukcije prikazane su kao namjerne greške, nikad kao radni primjeri.** §4 stavlja `ORDER BY`, `LIMIT`, `DISTINCT`, `GROUP BY`, agregate, outer join, aritmetiku i constraints izvan opsega, uz nalog da ih parser odbije jasnom greškom. Demo svaku takvu naredbu označava „NAMJERNA GREŠKA" i prikazuje stvarnu poruku s pozicijom, npr. `error: unsupported at line 267, column 8: aggregate functions`.
+  - **Nezatvoren string guta ostatak ulaza**, pa je ta greška namjerno zadnja naredba u skripti; inače bi se sve iza nje izgubilo. Script mode nastavlja nakon greške (provjereno) i vraća 0, pa ostale greške smiju biti usred skripte.
+  - **Golden test umjesto povjerenja u komentare.** Izlaz obiju skripti je deterministički i bez vremena, pa dva golden testa uspoređuju stdout+stderr bajt po bajt. Povod je stvaran: provjera je našla tri komentara koji su tvrdili rezultat različit od stvarnog izlaza: (1) tvrdnja o „1 redu" gdje su stvarno 2; (2) komentar koji je obećavao plan self-joina u `demo-plan.txt`, a njega ondje nije bilo (riješeno tako da je `.plan` za self-join stvarno dodan); (3) netočan redoslijed „Ada, Cy, Zoe, Ben" umjesto stvarnog „Ada, Zoe, Ben, Cy", što je posljedica stabilnih RID-ova (Ben i Cy ponovno su umetnuti na kraj, retci se ne preslaguju). Sva tri su ispravljena; usput je dodan i primjer odbijanja agregatne funkcije. Demo je dokument koji stari tiho, a golden test to pretvara u pad testa.
+  - Skripte se ne kopiraju u `tests/`: `demo/demo.sql` i `demo/demo-plan.txt` ostaju jedini primjerci, a test ih referencira na njihovoj lokaciji. `tests/golden/run_golden.sh` ne podržava stdin, pa nije proširen nego je `tests/demo_golden.sh` napravljen po njegovom obrascu.
+  - Regeneracija: `cmake --build build --target demo-golden-update`. Target nije vezan uz build ni uz `ctest`, pa test ne može proći samo zato što se nešto automatski regeneriralo.
+- **Testovi:** suite **2078 → 2080 prošlih, 0 palih** (+2: `demo_golden_script`, `demo_golden_repl`). Determinizam: svaka skripta pokrenuta 3 puta, svi izlazi bajt-identični (`cmp`), svi izlazni kodovi 0. Dokazano je i da test može pasti: u `demo.out` je dopisan znak, test je pao s diffom, pa je datoteka vraćena bajt-identično. U očekivanim izlazima nema apsolutnih putanja (`grep -c -E '/Users|/private|/tmp|strumbi'` daje 0).
+- **Poznata ograničenja:** `demo-plan.out` sadrži REPL banner `lusql 0.1.0 - SQL engine`, pa će `demo_golden_repl` pasti kad se promijeni verzija projekta, dok se ne pokrene `demo-golden-update`.
+- **Otvoreno / sljedeće:** koraci su rađeni paralelno pa je 13.3 zapisan prije 13.2; korak 13.2 ovdje nije zaključen.
+
+## 2026-12-12 — Faza 13, korak 13.2: pregled pokrivenosti zahtjeva (`docs/POKRIVENOST.md`)
+- **Što je napravljeno:** engine-agent je prošao tablicu sljedivosti iz PLAN.md i svaku tvrdnju §1–§16 rastavio na provjerljive stavke, čitanjem **koda i testova** (ne dokumentacije) uz pokretanje postojećih binarki. Rezultat je zapisan u novom `docs/POKRIVENOST.md` (legenda ✅/🟡/❌, tablica po svakom §, sažetak, "Poznata ograničenja", "Što ide u korak 13.4"). Stanje: commit `38c7345`.
+- **Brojke:** 173 tvrdnje, **165 ispunjenih, 8 djelomičnih, 0 neispunjenih**. Djelomične: 1.8, 2.4, 4.10, 9.16, 11.2, 11.3, 11.4, 15.12. Stavka 16.4 (demo) bila je 🟡 dok demo nije bio commitan; nakon 13.3 (`38c7345`) je ✅, pa je u dokumentu 165/8, ne 164/9.
+- **Stvarne rupe:** (1) SELECT materijalizira cijeli rezultat u `SelectResult.rows` (1.8, 9.16, 15.12); (2) web UI nikad nije pokrenut u pregledniku, JS je provjeren samo statički (11.2–11.4); (3) DELETE nad `InMemoryStorage` nema kompenzaciju u apply fazi (4.10), test ne postoji; (4) DOUBLE nema decimalnih literala (2.4, opcionalno po zahtjevu); (5) `ulimit_pool` dokazuje da memorija ne raste nekontrolirano, ne "podatke veće od memorije" (15.12); (6) kill-testovi su `raise(SIGKILL)` na determinističkim točkama, ne vanjski kill (9.14, ✅ uz napomenu).
+- **Ključne odluke:** rezultat ide u novi `docs/POKRIVENOST.md`, a ne u PLAN.md (odluka korisnika). Materijalizacija SELECT-a **ostaje kao svjesno ograničenje, bez promjene javnog API-ja**; upisat će se u `docs/ARHITEKTURA.md` §5 u koraku 13.4 (odluka korisnika). Statusi su preneseni iz nalaza engine-agenta bez promjene.
+- **Ispravak ranije netočnosti:** u zaključcima faza 11 i 12 stajalo je da `ulimit_pool` "još nije izvršen ni na jednoj stvarnoj konfiguraciji". Netočno: CI run 48894683868 (main, 2026-12-11) prošao je na `linux-gcc (Release)` i `linux-clang (Release)`; preskače se samo lokalno (macOS, Debug/ASan). Tvrdnje su precrtane i uz njih je dopisan ispravak; ostatak zaključaka ostao je netaknut.
+- **Nesuglasja dokumentacije i koda (popis ide u 13.4, ovdje se ne ispravljaju):** `docs/ARHITEKTURA.md:46` (datoteka `lock` se koristi), `docs/ARHITEKTURA.md:258-262` (postoji `Engine::persistent`), `README.md:65-84, 98, 129` (zastarjele oznake faza), ARHITEKTURA ne opisuje slojeve pipelinea, odluka o NULL-u u indeksu nije u `docs/`, `include/lusql/result.h` ("streaming je pitanje za fazu 11/13"), PLAN.md 11c (`fork()`+`kill -9` naspram `posix_spawn`+`raise(SIGKILL)`). Za test-agenta: zastarjeli komentar u `tests/unit/persistent_storage_test.cpp:1266-1272`.
+- **Testovi:** nisu dodani ni mijenjani; korak je dokumentacijski.
+- **Otvoreno / sljedeće:** korak 13.4 (README i `docs/` prema popisu iznad); ispravak komentara u `persistent_storage_test.cpp` (test-agent). PLAN.md nije dirnut, kućicu označava orkestrator.
+
+## 2026-12-12 — Faza 13, korak 13.4: dovršetak dokumentacije (README, ARHITEKTURA, JEZIK, GRAMATIKA)
+- **Što je napravljeno:**
+  - `README.md` prepisan: build (Debug + sanitizeri zadano, Release u `build/release`), testovi, tablica načina pokretanja (REPL, `lusql demo/demo.sql`, `lusql < demo/demo-plan.txt`, `--serve`, `--db`/`--pool`, `lusql_bench`), primjeri, popis podržanog i izvan opsega, poznata ograničenja, pokazivači na `docs/GRAMATIKA.md` i `docs/POKRIVENOST.md`. Uklonjene su zastarjele oznake „Planirano, faza 10/11/12/13", „Placeholder" i „Zasad samo version.cpp" te tvrdnja „Status: Faza 1".
+  - `docs/ARHITEKTURA.md`: naslov i uvod preustrojeni u Dio A (pipeline) i Dio B (trajna pohrana, dosadašnji odjeljci 1–6 s nepromijenjenom numeracijom). Dodano: A.1 slojevi (Tokenizer → Parser → Analyzer/Binder → Planner → Executor, uz Catalog i StorageEngine), A.2 invarijante, A.3 odluka o NULL-u u indeksu.
+  - Ispravljene netočnosti: (1) datoteka `lock` se **koristi** (`flock` u `PersistentStorage::open`, test `PersistentOpenTest.LockFileIsCreatedAndNeverRemoved`); (2) odjeljak 4.7 opisivao je `Engine::persistent` kao nepostojeći, a on postoji i redoslijed pokretanja je prepisan prema `src/engine/engine.cpp`; (3) stvarni mehanizam testa pada (`posix_spawn` + `raise(SIGKILL)` u `fault::crashPoint`) umjesto `fork()` + `kill -9` iz PLAN.md 11c; PLAN.md nije mijenjan.
+  - `docs/JEZIK.md`: uklonjeno „npr. 64 stranice" (zadano je 256), „planirani" testovi i „planirano, faza 7" za AST; benchmark i POSIX ovisnost točno opisani.
+  - `docs/GRAMATIKA.md` nije mijenjan: provjerena su imena izvornih datoteka i opis ograničenja (decimalni literali, `IS TRUE`, dubina izraza) i poklapaju se s kodom.
+- **Ključne odluke i zašto:**
+  - **Odluka o NULL-u u indeksu** (§8 traži dokumentiranu odluku): NULL i NaN se ne upisuju u indeks (`src/index/index.h`, `value_key.cpp`). Posljedica je da `IS NULL` uvijek ide preko SeqScan; provjereno izvršavanjem: uz BTREE indeks plan `WHERE a IS NULL` je `SeqScan(t) + Filter`, a `WHERE a = 5` `IndexScan(t, i, a = 5)`.
+  - **Materijalizacija SELECT-a je zapisana kao svjesno ograničenje** u ARHITEKTURA §5 (odluka korisnika). `executor::runSelect` skuplja cijeli rezultat u `RowSet`; „podaci veći od memorije" vrijedi za skeniranje stranica, ne za veličinu rezultata. Streaming bi tražio kursor u `Result` i promjenu javnog API-ja (CLI, web konzola, većina testova), pa je to opseg nove faze.
+  - **DELETE nad `InMemoryStorage` nema kompenzaciju u apply fazi** (`src/executor/dml.cpp`, odluka iz faze 9); sada je to navedeno u ARHITEKTURA A.2 uz upozorenje da test ne postoji (POKRIVENOST 4.10). Nad `PersistentStorage` neuspjelu naredbu poništava rollback journal.
+  - Prvi nacrt opisa testa pada tvrdio je da svi testovi pada koriste `posix_spawn`; provjerom koda utvrđeno je da `db_dir_atomic_test.cpp` koristi `fork()` + `execve()`, pa je tekst ispravljen prije commita.
+  - U README-u je izričito navedeno što **nije** provjereno: web konzola je pokrenuta i ugašena, ali ne i otvorena u pregledniku; prompt `lusql> ` iz primjera potvrđen je u izvornom kodu (`repl.cpp`), ne izvršavanjem u terminalu (ispis naredbi izvršen je kroz stdin).
+- **Testovi:** nisu dodani; korak je dokumentacijski. `ctest --test-dir build/docs-agent`: 100% prošlo od 2080 (uz preskočene `ulimit_pool` i dio parametriziranih `IdxScan` testova). Naredbe iz README-a stvarno izvršene u `build/docs-agent`: `lusql demo/demo.sql` (izlaz 0), `lusql < demo/demo-plan.txt` (0), `lusql --db <dir>` s ponovnim otvaranjem (podaci preživjeli; direktorij sadrži `1.tbl`, `catalog.bin`, `lock`), `--db ... --pool 16`, druga instanca na istom direktoriju (`error: internal error: storage: database ... is locked by another process`, izlaz 1), `--pool 4` (izlaz 2), `--serve 0` (ispisao URL, izlaz 0 na SIGINT), `lusql_bench` u Releaseu (`build/docs-agent/release`) i u Debugu (ispisuje upozorenje da brojke nisu mjerodavne).
+- **Otvoreno / sljedeće:** u prvom nacrtu ARHITEKTURA §5 tvrdio je da je materijalizacija SELECT-a „izmjerena" (preuzeto iz teksta naloga); to je bilo netočno, jer je ograničenje utvrđeno čitanjem koda, ne mjerenjem. Formulacija je ispravljena u „utvrđeno pregledom koda i svjesno prihvaćeno". Zastarjeli komentari u `include/lusql/result.h` i `tests/unit/persistent_storage_test.cpp` nisu u području docs-agenta.
+
+## 2026-12-12 — Faza 13, korak 13.5: završni prolaz (ASan/UBSan bez upozorenja, svi testovi nad oba storagea)
+- **Što je napravljeno:** završna provjera cijelog projekta, bez promjene koda. **Metoda:** build je napravljen **iz nule** (`rm -rf build/final`, pa nova konfiguracija), da zatečeni CMake cache ne bi skrivao problem.
+- **Debug + sanitizeri (`build/final`):**
+  - Cache: `CMAKE_BUILD_TYPE=Debug`, `LUSQL_SANITIZE=ON`. Stvarni flagovi `lusql_core`: `-g -std=c++20 -arch arm64 -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror`.
+  - 132 prevođenja, 9 ciljeva (`lusql_core`, `lusql_cli`, `lusql_ui`, `lusql`, `lusql_bench`, `gtest`, `gtest_main`, `lusql_tests`, `lusql_public_api_check`). Build kod 0.
+  - **Naš kod: 0 upozorenja.** U logu je točno jedno upozorenje i dolazi iz **treće strane**: `googletest/include/gtest/gtest-printers.h:524`, `-Wcharacter-conversion` (char8_t → char32_t). Ne obara `-Werror` jer GoogleTest ne linka `lusql::warnings`. Isto se pojavljuje i u Releaseu.
+  - Suite: `100% tests passed out of 2080`, 194.50 s, 0 palih.
+  - **Nijedna sanitizerska prijava:** 0 pojavljivanja `runtime error`, `AddressSanitizer` i `LeakSanitizer` u cijelom izlazu.
+- **Što točno znači brojka 2080** (raniji unosi oko toga nisu bili dosljedni): ukupno je **2082** registrirana testa. Zaglavlje `out of 2080` isključuje **2 disabled** testa (`AtomicChild.Job`, `CrashChild.Job` — GoogleTest `DISABLED_` pomoćni testovi koje pokreću drugi testovi). Od tih 2080, **9 je preskočeno** i ctest ih broji među prošlima, pa je stvarno izvršenih i prošlih **2071**. Preskočeni su 8 iz obitelji `Kinds/IdxScan.*` (7 `/Hash` i `RangeOnHashThrowsInternalOnOpenNotOnConstruction/BTree`) i `ulimit_pool`.
+- **Dokaz „nad oba storagea"** (srž koraka): 12 parametriziranih obitelji vrti se nad `Memory` i `Persistent`, i to **uravnoteženo, 197 naspram 197**: Atomicity 12, Compensation 6, Dml 15, EngineBasic 15, EngineResult 5, IndexEquivalence 8, IndexProperty 3, JoinTest 32, PipelineE2e 5, SelectFixture 26, StorageContract 51, StorageIndexContract 19. Uz njih `Kinds/JoinIndexIntegration` ima 6 i 6 (drukčija imena, pa nije u tablici).
+  - `golden` (#2055) i `golden_persistent` (#2056) oba prolaze.
+  - `ctest -R Memory` daje 256/256, `ctest -R Persistent` daje 302/302. **Razlika od 46 nije neuravnoteženost**, nego testovi specifični za trajnost: `PersistentStorageTest` 57, `PersistentOpenTest` 17, `EnginePersistentOpen` 14, `Capacities/PersistentStoragePoolTest` 9, `CrashEngine` 1.
+- **Release build** (`build/final-release`, `LUSQL_SANITIZE=OFF`): build kod 0, isto jedino gtest upozorenje. Suite `100% tests passed out of 2080`, 19.01 s, isti popis preskočenih i disabled.
+  - **`ulimit_pool` je i u Releaseu preskočen na ovom stroju**, zbog **platforme**, ne zbog sanitizera: skripta ispisuje `SKIP ulimit_pool: platforma je 'Darwin'; RLIMIT_AS (ulimit -v) se provodi samo na Linuxu`. U koraku 13.2 utvrđeno je da u CI-ju na Linuxu prolazi (run 48894683868).
+  - `lusql_bench` u Releaseu, checksum 4111632: 10k `id = K` (HASH) 212.5×, 10k `BETWEEN 40 AND 41` (BTREE) 38.5×, 10k široki raspon 1.9×, 100k `id = K` 1265.1×, 100k uski raspon 35.6×, 100k široki raspon 1.7×.
+- **Demo nad svježim ASan buildom:** `lusql demo/demo.sql` i `lusql < demo/demo-plan.txt` oba izlazni kod 0; `demo_golden_script` i `demo_golden_repl` prolaze.
+- **Čistoća:** `git status --short` prazan; `build/final` i `build/final-release` su gitignorirani; izvan `build/` nema zaostalih `*.tbl`, `catalog.bin`, `lock`, `*.journal` ni `*.tmp`.
+- **Testovi:** nisu dodani ni mijenjani; korak je provjera.
+- **Nepokriveno:** `ulimit_pool` se na macOS-u ne izvršava, pa provjera limita poola kroz `RLIMIT_AS` na ovoj platformi nije napravljena. Pokrivaju je Linux CI i testovi `Capacities/PersistentStoragePoolTest` (prošli).
+- **Otvoreno / sljedeće:** zaključak faze ispod. PLAN.md nije dirnut, kućicu označava orkestrator.
+
+### Zaključak faze 13 — Završnica (benchmark, demo, pokrivenost, dokumentacija, završni prolaz)
+- **Opseg:** 5 koraka, 5 commitova: `82a049fc` (13.1 benchmark), `38c73451` (13.3 demo), `5da6d585` (13.2 pokrivenost), `321eb2d2` (13.4 dokumentacija) i commit za 13.5 koji slijedi. Koraci 13.1 i 13.3 rađeni su paralelno, pa je 13.3 commitan prije 13.2. Suite je kroz fazu narastao **2075 → 2080** (+5: tri benchmark ctesta i dva demo golden testa).
+- **Rezultat:** `lusql_bench` mjeri ubrzanje indeksa (donja granica, jer mjeri cijeli `execute()`); `demo/demo.sql` i `demo/demo-plan.txt` pokazuju sve funkcionalnosti i branjeni su golden testovima; `docs/POKRIVENOST.md` razlaže zahtjeve na 173 tvrdnje (165 ispunjenih, 8 djelomičnih, 0 neispunjenih) uz dokaz u kodu za svaku; dokumentacija nema poznatih netočnosti.
+- **Što je faza otkrila i ispravila:** tri komentara u demu koji su tvrdili rezultat različit od stvarnog izlaza (povod za golden test nad demom); netočna tvrdnja da `ulimit_pool` nije izvršen ni na jednoj konfiguraciji; netočno objašnjenje razlike 2080 naspram 2078; zastarjeli komentari u `result.h`, `crash_test.cpp` i `persistent_storage_test.cpp`; zastarjele tvrdnje u README-u i ARHITEKTURI.
+- **Otvoreno nakon faze 13** (osam djelomičnih tvrdnji iz `docs/POKRIVENOST.md`):
+  - Materijalizacija rezultata `SELECT`-a (svjesno prihvaćeno).
+  - **Web sučelje nikad nije pokrenuto u pregledniku — ručnu provjeru mora napraviti korisnik** (`./build/lusql --serve`, pa otvoriti ispisanu adresu).
+  - InMemory DELETE nema kompenzaciju u apply fazi i za to nema testa.
+  - DOUBLE je napola podržan (nema decimalnih literala).
+  - `ulimit_pool` ne dokazuje „podatke veće od memorije".
+  - Kill-testovi koriste `raise(SIGKILL)` na determinističkim točkama, ne vanjski kill.
+
+## 2026-12-12 — Faza 13, izvan koraka plana: osvježen docs/POKRIVENOST.md nakon ocjene
+- Ovo **nije** korak plana (ne mijenja kućice u PLAN.md): popravak nakon ocjene eval-agenta, uz izričito odobrenje korisnika.
+- Razlog: dokument napisan u koraku 13.2 bio je zamrznut na commitu `38c7345`, a koraci 13.4 (`321eb2d`) i 13.5 (`5796a4f`) promijenili su stanje, pa je sam sebi proturječio.
+- Promjene: odjeljak "Što ide u korak 13.4" pretvoren u tablicu riješenih nesklada (stavka 8, ispravak u PLAN.md, ostaje otvorena); budući vrijeme o ARHITEKTURI §5 zamijenjeno prošlim; stavka 8.5 više nema napomenu (odluka je u `ARHITEKTURA.md` Dio A, A.3) i sada je ✅; zaglavlje osvježeno na `5796a4f`; uz 15.2 dodano da je golden nad demom snapshot koji ne dokazuje ispravnost.
+- Brojke u sažetku nepromijenjene: 173 tvrdnje, 165 ispunjenih, 8 djelomičnih, 0 neispunjenih (8.5 je i prije brojana kao ispunjena).
+- Testovi: nisu pokretani; promjena je samo u dokumentaciji.
+- Otvoreno: PLAN.md 11c još spominje `fork()` + `kill -9` (kod koristi `posix_spawn` i `raise(SIGKILL)`); mijenja ga orkestrator.
