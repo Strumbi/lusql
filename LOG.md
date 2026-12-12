@@ -1967,3 +1967,46 @@ Ocjena rada agenata (eval-agent): **prolazi, 14/14 (100%)**. Sudac je potvrdio b
 - **Testovi:** `.claude/hooks/tests/test_gate_izuzeca.py` narastao je sa 189 na 295 testova, svi prolaze. Pali gateovi nad zatečenim zapisima: **37 → 30** (šest ukida alat, sedmi `areas.json` kroz `CLAUDE.md`). C++ suite nije dirnut.
   - **Zašto alat danas ispisuje 31, a ne 30:** razlika je jedan noviji run. Test-agent je pri ispitivanju guard hooka pokušao upisati `zz_probe_guard.cpp` u korijen repoa i pao mu je gate „područje". Hook je upis blokirao i datoteka nikad nije nastala; gate pada na zabilježeni pokušaj. Nije riječ o regresiji ovih izmjena.
 - **Otvoreno (poznata preostala ograničenja, svjesno ostavljena):** izuzetak `samo_git_provjera` i dalje priznaje process substitution (`cat <(touch f)`, `git diff <(touch f) x`) i `git ls-remote "ext::touch f"`. Obje rupe postoje otprije i korisnik je odlučio da se sada ne diraju. Ozbiljnost je niska: izuzetak se koristi na jednom mjestu (gate „testovi pokrenuti" za test-agenta) i samo pretvara FAIL u „nije mjereno"; ne zaobilazi gate „područje" ni gate pisanja kroz shell. Opisano i u `docs/AGENTI.md`, §6.
+
+## 2026-12-12 — Faza 13, korak 13.1: `lusql_bench` (mjerenje indeksa, §8)
+- **Što je napravljeno:**
+  - `bench/bench_main.cpp`: cijela implementacija zamijenila je placeholder od 9 redaka; koristi samo `lusql/...` i std headere. Root `CMakeLists.txt` nije mijenjan, cilj `lusql_bench` postoji od faze 1.
+  - Tablice od 10 000 i 100 000 redaka, zagrijavanje, N ponavljanja, medijan vremena i ispis tablice ubrzanja za tri upita: `WHERE id = K` (HASH), `WHERE age BETWEEN 40 AND 41` (BTREE) i, informativno, `WHERE age BETWEEN 0 AND 49` (BTREE, ~50 % redaka).
+  - CLI: `--rows` (ponavljajući, najmanje 100, zadano 10000 i 100000), `--reps` (zadano 31), `--warmup` (zadano 5), `--help`. Exit kodovi: 0 / 1 (greška enginea ili provjere točnosti) / 2 (krivi argumenti). Na stderr upozorava kad nije Release build ili kad je sastavljen s AddressSanitizerom, ali ne odbija rad.
+  - `tests/CMakeLists.txt`: tri nova ctesta; nova datoteka `tests/bench_exit2.cmake`.
+- **Ključne odluke i zašto:**
+  - **Zasebna tablica `bench_seq` umjesto `DROP INDEX`.** Parser `DROP INDEX` odbija kao `unsupported` (`src/sql/parser.cpp`), pa ta varijanta otpada. Neovisno o tome, zasebna tablica je poštenija: obje varijante mjere se nad istim stanjem, isprepleteno, bez asimetrije zbog gradnje i rušenja indeksa između mjerenja; podaci su identični jer dolaze iz istog generatora.
+  - **Mjeri se cijeli `execute()`** (tokenize, parse, bind, plan, execute). Engine nema keš plana, pa svaki poziv radi sve iznova. Kod `id = K` fiksni trošak parsiranja dominira indeksiranom stranom, pa je izmjereno ubrzanje **donja granica**, a ne precijenjeno.
+  - **Generator je `std::mt19937_64` sa sjemenom 20261212, bez `std::uniform_int_distribution`.** Izlaz distribucije definira implementacija (libc++ i libstdc++ se razlikuju), pa očekivani brojevi redaka ne bi bili prenosivi; izlaz `mt19937_64` je standardiziran.
+  - **Metodologija:** zagrijavanje 5, N = 31 (neparno, pa je medijan jednoznačan), medijan preko `std::nth_element` (ne prosjek), `std::chrono::steady_clock`, µs. Mjerenja su isprepletena (idx, seq, idx, seq…) da drift frekvencije i termika pogode obje strane jednako. Osam eq ključeva rotira se po uzorcima. SQL stringovi grade se izvan mjerenog intervala; `volatile gSink` sprječava eliminaciju.
+  - **Provjera točnosti je uvjet za exit 0 i radi se prije mjerenja.** Plan mora sadržavati `IndexScan(bench_idx, bench_idx_id` odnosno `IndexScan(bench_idx, bench_idx_age`, a seq varijanta `SeqScan(bench_seq)`, čime se jamči da se mjeri ono što se tvrdi. Zatim se uspoređuju `columns`, multiskup redaka (sortirani parovi id/age) i očekivani broj redaka. To je ujedno izvršna provjera invarijante §8: upit preko indeksa i preko punog scana vraća identične retke.
+  - **INSERT pa tek onda `CREATE INDEX`**, čime se usput ispituje i zahtjev §8 da se indeks gradi iz postojećih redaka. Punjenje je u batchevima od 1000 redaka.
+  - **ctest nikad ne provjerava ubrzanje, samo točnost.** Vremena nisu deterministička, a u Debug+ASan buildu su i besmislena. Benchmark zato ne ide ni u golden testove.
+- **Rezultati** (Darwin arm64, Apple clang 21.0.0 (clang-2100.4.1.1); naredba `cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release && cmake --build build/release --target lusql_bench && ./build/release/lusql_bench`; doslovni stdout):
+  ```
+  lusql_bench 0.1.0  build: Release  sanitizers: off  warmup=5 reps=31
+  load: 10000 rows x2 tables in 20.0 ms, CREATE INDEX x2 in 2.6 ms
+  load: 100000 rows x2 tables in 116.6 ms, CREATE INDEX x2 in 21.3 ms
+
+  rows     query                            rows_out  seq_median_us  idx_median_us   speedup
+  10000    id = K (HASH)                           1          584.6            2.8    209.4x
+  10000    age BETWEEN 40 AND 41 (BTREE)         206          653.6           17.0     38.4x
+  10000    age BETWEEN 0 AND 49 (BTREE)         5025          732.0          389.7      1.9x
+  100000   id = K (HASH)                           1         4852.8            3.7   1308.7x
+  100000   age BETWEEN 40 AND 41 (BTREE)        1912         5777.8          160.2     36.1x
+  100000   age BETWEEN 0 AND 49 (BTREE)       49961         7020.1         4035.1      1.7x
+  (min us seq/idx: 10000/id:553.6/2.6 10000/age:621.6/16.0 10000/age:721.1/387.5 100000/id:4542.8/3.1 100000/age:5670.7/132.9 100000/age:6941.9/4014.8)
+  checksum: 4111632
+  ```
+  - Treći redak po n (`BETWEEN 0 AND 49`, ~50 % redaka) je **informativan**: pokazuje gdje se indeksni raspon prestaje isplatiti (1.9x i 1.7x). Nije predmet nijednog testa ni tvrdnje.
+- **Testovi:** suite **2075 → 2078 prošlih, 0 palih** (+3). Debug build (ASan/UBSan, `-Werror`): nula upozorenja. `ctest -N` nabraja 2080 testova, a ctest run javlja `out of 2078`; razliku čine točno 2 disabled testa, `AtomicChild.Job` i `CrashChild.Job` (GoogleTest `DISABLED_` pomoćni testovi koje pokreću drugi testovi, pa se nikad ne izvršavaju sami). Zaglavlje `out of N` isključuje disabled, a uključuje preskočene. Preskočenih je 9: 8 iz obitelji `Kinds/IdxScan.*` (varijante nad `Hash`, plus `RangeOnHashThrowsInternalOnOpenNotOnConstruction/BTree`) i `ulimit_pool`; nijedan nije pao. Pribraja li ctest preskočene u broj „passed", iz sažetka nije utvrđeno. Novi ctestovi:
+  - `bench_smoke`: `lusql_bench --rows 2000 --reps 3 --warmup 1` u Debug+ASan buildu, provjerava samo exit kod 0.
+  - `bench_badargs`: `--rows abc` mora ispisati "needs a non-negative integer".
+  - `bench_badargs_exit`: poseban test za exit kod 2, kroz `tests/bench_exit2.cmake`. Dva testa jer `PASS_REGULAR_EXPRESSION` zamjenjuje provjeru exit koda, a `WILL_FAIL` bi prihvatio i exit 1.
+- **Odstupanja od plana:**
+  - Zaglavlje ispisuje "non-Release" umjesto "Debug". Program razlikuje isključivo je li definiran `NDEBUG` (`kRelease` u `bench/bench_main.cpp`): "non-Release" znači da `NDEBUG` nije definiran (dakle Debug), dok se `Release` i `RelWithDebInfo` (CMake i za njega definira `NDEBUG`) oba prikazuju kao "Release". (Ranija verzija ovog unosa krivo je navodila da se RelWithDebInfo prikazuje kao "non-Release".)
+  - Dodan je treći ctest (`bench_badargs_exit`) umjesto predviđena dva.
+  - Uzorak je jedan `execute()`; prelazak na 16 execute-a po uzorku nije bio potreban jer je eq indeks stabilan (min 2.6 µs naspram medijana 2.8 µs).
+  - Redak `load:` ide prije tablice, ne ispod nje.
+  - Opcionalni ctest za tekstualnu provjeru includea u `bench/` nije dodan.
+- **Otvoreno / sljedeće:** benchmark mjeri samo `InMemoryStorage`; `PersistentStorage` (buffer pool, I/O) namjerno nije mjeren jer bi dodao šum i izlazi izvan opsega koraka. Ubrzanje se ne provjerava automatski, nego ručno u Release buildu.

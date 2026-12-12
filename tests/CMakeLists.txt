@@ -296,3 +296,11 @@ set_tests_properties(cli_deps_selftest PROPERTIES
 add_executable(lusql_public_api_check public_api/check.cpp)
 target_link_libraries(lusql_public_api_check PRIVATE lusql::core lusql::warnings)
 add_test(NAME public_api_check COMMAND lusql_public_api_check)
+
+# Benchmark (faza 13.1): smoke provjerava SAMO exit kod 0 (planovi, identični retci, očekivani
+# brojevi). Ubrzanje se nikad ne provjerava: u Debug+ASan buildu je besmisleno i nestabilno.
+add_test(NAME bench_smoke COMMAND lusql_bench --rows 2000 --reps 3 --warmup 1)
+add_test(NAME bench_badargs COMMAND lusql_bench --rows abc)
+set_tests_properties(bench_badargs PROPERTIES WILL_FAIL FALSE PASS_REGULAR_EXPRESSION "needs a non-negative integer")
+add_test(NAME bench_badargs_exit
+  COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:lusql_bench> -P ${CMAKE_CURRENT_SOURCE_DIR}/bench_exit2.cmake)
